@@ -1,0 +1,8 @@
+*.dll
+*.so
+*.dylib
+*.o
+__pycache__/
+benchmarks/out/
+.idea/
+.kilo/
