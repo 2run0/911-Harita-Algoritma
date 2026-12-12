@@ -1,4 +1,4 @@
-# BMT-317: 911 Acil Durum Çağrı, Kaynak Atama ve Dinamik Rota Optimizasyon Simülatörü
+# BMT-317: 112 Acil Durum Çağrı, Kaynak Atama ve Dinamik Rota Optimizasyon Simülatörü
 
 Ankara/Yenimahalle yol ağı üzerinde çalışan; performans kritik algoritmaların **C**, görselleştirme ve simülasyon arayüzünün **Python (PyQt6)** ile geliştirildiği acil durum yönetim simülatörü.
 
