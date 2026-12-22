@@ -50,6 +50,101 @@ class PanelTest(unittest.TestCase):
             self.assertIn(f"En yüksek fark %{highest} (20 çağrı)", data["summary"])
         p.bench_suite_combo.setCurrentIndex(0)
 
+    def test_critical_filter_clears_hidden_call(self):
+        p = self.panel
+        p.priority_spin.setValue(2)
+        p.add_map_call(p.engine.stations[0][0])
+        p.search_input.setText("0")
+        p.search_call_by_id()
+        for index in (1, 0):
+            self.assertEqual(p.call_stack.currentIndex(), index)
+            p.critical_filter.setChecked(True)
+            self.assertIsNone(p.map_widget.selected_call_id)
+            self.assertIsNone(p.map_widget.selected_vehicle_id)
+            self.assertNotIn("#0", p.call_detail.text())
+            self.assertTrue(p.search_feedback.isHidden())
+            p.search_call_by_id()
+            self.assertFalse(p.search_feedback.isHidden())
+            self.assertEqual(p.map_widget.selected_call_id, 0)
+            p._execute_tick()
+
+    def test_replay_road_only_at_zero(self):
+        p = self.panel
+        p.map_widget.click_mode_combo.setCurrentIndex(1)
+        self.assertIn("3,2×", p.map_widget.click_mode_combo.currentText())
+        try:
+            p.on_map_node_clicked(p.engine.stations[0][0])
+            roads = dict(p.engine.road_modifiers)
+            self.assertTrue(roads)
+            self.assertEqual(set(roads.values()), {3.2})
+            p.replay_run()
+            self.assertFalse(p._is_running)
+            self.assertEqual(p.engine.now, 0)
+            self.assertEqual(p.engine.road_modifiers, roads)
+            self.assertEqual(p.engine.get_stats()["toplam_ihbar"], 0)
+            self.assertEqual(len(p._timeline[0]), 1)
+        finally:
+            p.map_widget.click_mode_combo.setCurrentIndex(0)
+
+    def test_replay_includes_latest_input(self):
+        p = self.panel
+        p.add_random_batch()
+        p._execute_tick()
+        p.add_random_batch()
+        expected = list(p.engine.pending)
+        p.replay_run()
+        p.pause_simulation()
+        self.assertEqual(p._baseline["toplam_ihbar"], 6)
+        p.replay_run()
+        p.pause_simulation()
+        self.assertEqual(p._baseline["tick"], 1)
+        p._execute_tick()
+        self.assertEqual(p.engine.pending, expected)
+        self.assertEqual(p.engine.get_stats()["toplam_ihbar"], 6)
+        self.assertIsNone(p._replay_until)
+
+    def test_benchmark_invalidated_on_selection_and_error(self):
+        from python_app.control_panel import BenchmarkWorker
+        p = self.panel
+        p._switch_analysis_mode(1)
+        p.bench_suite_combo.setCurrentIndex(2)
+        payload = BenchmarkWorker("dispatch", {}, distribution="trap")._run_dispatch_suite()
+        p._benchmark_done(payload)
+        self.assertFalse(p.export_plot.isHidden())
+        p.dispatch_data.setCurrentIndex(1)
+        self.assertIsNone(p._last_benchmark_payload)
+        self.assertFalse(p.figure.axes)
+        self.assertTrue(p.export_plot.isHidden())
+        p._set_benchmark_busy(True)
+        self.assertFalse(p.dispatch_data.isEnabled())
+        p._benchmark_failed("Test")
+        self.assertTrue(p.dispatch_data.isEnabled())
+        self.assertIn("Test", p.benchmark_feedback.text())
+        p.bench_suite_combo.setCurrentIndex(0)
+        self.assertTrue(p.benchmark_feedback.isHidden())
+        p.dispatch_data.setCurrentIndex(0)
+        p._switch_analysis_mode(0)
+
+    def test_route_chart_uses_loaded_map(self):
+        from python_app.control_panel import BenchmarkWorker
+        data = {"nodes": [dict(id=i, lat=39.9, lon=32.8 + .001 * i) for i in range(2)],
+                "edges": [dict(u=0, v=1, time_s=60, weight=100)]}
+        result = BenchmarkWorker("route", data)._run_route_suite()
+        self.assertEqual(result["node_count"], 2)
+        self.assertIn("2 düğüm", result["summary"])
+        self.assertEqual(len(result["labels"]), 2)
+
+    def test_blocked_edge_is_not_a_comparison_destination(self):
+        m = self.panel.map_widget
+        m.act_compare.setChecked(True)
+        try:
+            m.vehicles = [dict(id=0, durum=YOLDA, route_nodes=[0, 1], rota_bekliyor=True)]
+            self.assertIsNone(m._draw_comparison(None, 0, 0, 1))
+            self.assertFalse(m._comparison_rows)
+        finally:
+            m.act_compare.setChecked(False)
+            self.panel._sync_ui()
+
     def test_study_dialog(self):
         from PyQt6.QtCore import QTimer
         from PyQt6.QtWidgets import QLabel, QTableWidget, QTabWidget

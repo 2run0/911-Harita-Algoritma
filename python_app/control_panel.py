@@ -104,6 +104,8 @@ from python_app.simulation import progress_ratio, route_position, DONUSTE, MUDAH
 BOYUTLAR_BENCHMARK = [100, 1_000, 5_000, 10_000, 50_000]
 BOYUTLAR_DISPATCH = [20, 50, 100, 250, 500, 1_000]
 DEFAULT_SEED = 42
+TRAFFIC_MULTIPLIER = 3.2
+TRAFFIC_LABEL = f"{TRAFFIC_MULTIPLIER:g}×".replace(".", ",")
 ANIM_INTERVAL_MS = 33  # ~30 FPS akıcı ekip hareketi
 STEP_GLIDE_MS = 360    # Tek adım ilerlemede yumuşak geçiş süresi
 DEFAULT_MAP_PATH = ROOT / "data" / "ankara_merkez.json.gz"
@@ -369,6 +371,7 @@ class BenchmarkWorker(QThread):
                 self.progress.emit(int(done * 100 / total))
         return {
             "suite": "sort",
+            "distribution": experiments.DISTRIBUTIONS[self.distribution],
             "xs": list(BOYUTLAR_BENCHMARK),
             "series_a": durations[0],
             "series_b": durations[1],
@@ -388,10 +391,14 @@ class BenchmarkWorker(QThread):
         graph = CSRGraph(nodes, edges, weight_mode="distance_m", undirected=not any("oneway" in e for e in edges))
         rng = random.Random(317)
         n = graph.n
-        pairs = [(4056, 25233)] if n > 25233 else []
+        if n < 2:
+            raise ValueError("Rota karşılaştırması için en az iki kavşak gerekli.")
+        pairs = []
+        if n > 25233 and dijkstra_csr(graph, 4056, 25233)[0] >= 0:
+            pairs.append((4056, 25233))
         for _ in range(10):
             u, v = rng.sample(range(n), 2)
-            if dijkstra_csr(graph, u, v)[0] >= 0:
+            if (u, v) not in pairs and dijkstra_csr(graph, u, v)[0] >= 0:
                 pairs.append((u, v))
         if not pairs:
             raise ValueError("Ulaşılabilir rota bulunamadı.")
@@ -412,6 +419,7 @@ class BenchmarkWorker(QThread):
         red = (1.0 - sum(a_vis_list) / max(1, sum(d_vis_list))) * 100.0
         return {
             "suite": "route",
+            "node_count": n,
             "labels": labels,
             "series_a": d_ms_list,
             "series_b": a_ms_list,
@@ -420,7 +428,7 @@ class BenchmarkWorker(QThread):
             "label_a": "Dijkstra (CSR + Min-Heap)",
             "label_b": "A* (Haversine Sezgisel)",
             "summary": (
-                f"Merkez Ankara (42.325 düğüm) ortalaması · Dijkstra: {avg_d:.2f} ms  │  "
+                f"{n:,} düğüm · {len(pairs)} rota ortalaması · Dijkstra: {avg_d:.2f} ms  │  "
                 f"A*: {avg_a:.2f} ms (%{red:.1f} daha az taranan düğüm)"
             ),
         }
@@ -642,7 +650,7 @@ class CachedMapWidget(MapWidget):
         row.setSpacing(6)
 
         self.click_mode_combo = QComboBox()
-        self.click_mode_combo.addItems(["📍 Tık: Çağrı Aç", "🟠 Tık: Yoğun Trafik (3x)", "⛔ Tık: Yolu Kapat"])
+        self.click_mode_combo.addItems(["📍 Tık: Çağrı Aç", f"🟠 Tık: Yoğun Trafik ({TRAFFIC_LABEL})", "⛔ Tık: Yolu Kapat"])
         self.click_mode_combo.setToolTip("Harita üzerinde sol tıklamanın yapacağı işlemi seçin")
         self.click_mode_combo.currentIndexChanged.connect(self._on_click_mode_changed)
         row.addWidget(self.click_mode_combo)
@@ -933,7 +941,7 @@ class CachedMapWidget(MapWidget):
         if not self.act_compare.isChecked() or self.comparison_graph is None:
             return
         moving = [v for v in self.vehicles if v["durum"] in (YOLDA, DONUSTE)
-                  and len(v["route_nodes"]) > 1]
+                  and not v["rota_bekliyor"] and len(v["route_nodes"]) > 1]
         if not moving:
             self._comparison_key = None
             self._comparison_rows = []
@@ -1040,14 +1048,14 @@ class CachedMapWidget(MapWidget):
             mode_hint = (
                 "Çağrı Aç"
                 if self.interaction_mode == "call"
-                else ("3x Yoğun Trafik" if self.interaction_mode == "traffic" else "Yolu Kapat")
+                else (f"{TRAFFIC_LABEL} Yoğun Trafik" if self.interaction_mode == "traffic" else "Yolu Kapat")
             )
             msg = f"📍 {street}{tip_badge}  ·  Kavşak #{n['id']}  ·  Sol Tık: {mode_hint}"
         else:
             road_note = f"  ·  Kapalı/Yoğun Yol: {len(self.road_modifiers)}" if self.road_modifiers else ""
             msg = (
                 f"● H Hastane   ● İ İtfaiye   ● P Polis   │   "
-                f"42.325 Kavşak · {len(self.centers)} Birim · {self.zoom:.1f}x{road_note}"
+                f"{len(self.nodes):,} Kavşak · {len(self.centers)} Birim · {self.zoom:.1f}x{road_note}"
             )
 
         if self.show_graph:
@@ -1691,7 +1699,6 @@ class ControlPanel(QWidget):
         self._team_filter_tur: int | None = None
         self._saved_panel_width: int = max(460, int(window_width * 0.32))
 
-        self._last_tick_stats = None
         self._baseline = None
         self._timeline = {}
         self._replay_until = None
@@ -2308,6 +2315,8 @@ class ControlPanel(QWidget):
         self.btn_mode_bench.clicked.connect(lambda: self._switch_analysis_mode(1))
         self.ab_run_button.clicked.connect(self.run_ab_comparison)
         self.bench_button.clicked.connect(self.run_benchmark)
+        for selector in (self.bench_suite_combo, self.distribution_combo, self.dispatch_data):
+            selector.currentIndexChanged.connect(self._clear_benchmark)
 
     # ==================== YERLEŞİM & TEMA ====================
     def _change_page(self, delta):
@@ -2321,8 +2330,9 @@ class ControlPanel(QWidget):
         self.pending_page = 0
         self.map_widget.selected_call_id = None
         self.map_widget.selected_vehicle_id = None
-        self.pending_table.clearSelection()
-        self.active_table.clearSelection()
+        # Seçimi _sync_ui sinyaller kapalıyken temizler.
+        self._last_location = None
+        self.search_feedback.hide()
         if enabled and any(c["oncelik"] == 5 for c in self.engine.pending):
             self._switch_call_view(1)
         self._sync_ui()
@@ -2724,7 +2734,8 @@ class ControlPanel(QWidget):
     def replay_run(self):
         timeline = self._timeline
         until = self._replay_until or self.engine.now
-        previous = self._last_tick_stats or self.engine.get_stats()
+        # Son adımdan sonra eklenen çağrılar da karşılaştırmaya dahil olmalı.
+        previous = self._baseline if self._replay_until is not None else self.engine.get_stats()
         self.reset_simulation()
         self._baseline = previous
         self._timeline = timeline
@@ -2732,7 +2743,9 @@ class ControlPanel(QWidget):
         self._play_inputs()
         self._sync_ui()
         self.tabs.setCurrentIndex(0)
-        self.start_simulation()
+        # Sıfırıncı dakika kaydına Başlat düğmesinin otomatik çağrılarını ekleme.
+        if until:
+            self.start_simulation()
 
     def _on_scenario_selected(self, index: int):
         if self.engine_error or index < 0:
@@ -2784,12 +2797,12 @@ class ControlPanel(QWidget):
             self.add_map_call(node_id)
             return
 
-        mult = 3.2 if mode == "traffic" else 0.0
+        mult = TRAFFIC_MULTIPLIER if mode == "traffic" else 0.0
         phase = self.map_widget.tick_phase
         self._record_input("road", node_id, mult, phase)
         pairs, rerouted = self.engine.apply_corridor_modifier(node_id, multiplier=mult, max_segments=4, phase=phase)
         street = self.map_widget.nodes[node_id].get("resolved_street") or f"Kavşak {node_id}"
-        action_txt = "3.2x yoğun trafik" if mult > 0 else "trafiğe kapatıldı (⛔)"
+        action_txt = f"{TRAFFIC_LABEL} yoğun trafik" if mult > 0 else "trafiğe kapatıldı (⛔)"
         if pairs:
             self._log(f"[dk {self.engine.now}] {street}: {len(pairs)} yol parçası {action_txt}.")
         for rr in rerouted:
@@ -2828,6 +2841,7 @@ class ControlPanel(QWidget):
         call = res["call"]
         if call["oncelik"] != 5:
             self.critical_filter.setChecked(False)
+        self.search_feedback.show()
         nid = int(call["node_id"])
         tur_name = TUR_ADLARI.get(int(call["tur"]), "")
         self.map_widget.act_follow.setChecked(False)
@@ -2873,7 +2887,7 @@ class ControlPanel(QWidget):
         self.engine.set_route_algo(route_key)
         self._update_summary(self.engine.get_stats(), self.engine.pending)
         self._log(
-            f"[dk {self.engine.now}] C11 algoritmaları: {sort_key.upper()} · {dispatch_key.upper()} · {route_key.upper()}"
+            f"[dk {self.engine.now}] Algoritmalar: {sort_key.upper()} · {dispatch_key.upper()} · {route_key.upper()}"
         )
 
     def toggle_play_pause(self):
@@ -3066,7 +3080,6 @@ class ControlPanel(QWidget):
         try:
             if new_events is None:
                 new_events = self.engine.tick()
-            self._last_tick_stats = self.engine.get_stats()
             self._record_events(new_events)
             if self._replay_until is not None:
                 self._play_inputs()
@@ -3089,7 +3102,6 @@ class ControlPanel(QWidget):
         self.pause_simulation()
         self.critical_filter.setChecked(False)
         self.pending_page = 0
-        self._last_tick_stats = None
         self._baseline = None
         self._timeline = {}
         self._replay_until = None
@@ -3636,6 +3648,20 @@ class ControlPanel(QWidget):
         self.ab_canvas.draw_idle()
 
     # ==================== 4'LÜ C11 BENCHMARK GRAFİKLERİ ====================
+    def _clear_benchmark(self):
+        self._last_benchmark_payload = None
+        self.benchmark_feedback.clear()
+        self.benchmark_feedback.hide()
+        self.figure.clear()
+        self.canvas.draw_idle()
+        if self.analysis_stack.currentIndex() == 1:
+            self.export_plot.hide()
+
+    def _set_benchmark_busy(self, busy):
+        for widget in (self.bench_suite_combo, self.distribution_combo, self.dispatch_data, self.bench_button):
+            widget.setEnabled(not busy)
+        self.progress.setVisible(busy)
+
     def run_benchmark(self):
         if self.worker is not None and self.worker.isRunning():
             return
@@ -3646,8 +3672,8 @@ class ControlPanel(QWidget):
         self.worker.completed.connect(self._benchmark_done)
         self.worker.failed.connect(self._benchmark_failed)
         self.progress.setValue(0)
-        self.progress.setVisible(True)
-        self.bench_button.setEnabled(False)
+        self._clear_benchmark()
+        self._set_benchmark_busy(True)
         self.benchmark_feedback.show()
         self.benchmark_feedback.setText("Ölçülüyor…")
         self.worker.start()
@@ -3658,8 +3684,7 @@ class ControlPanel(QWidget):
         self._draw_benchmark_payload(payload)
         self.chart_scroll.verticalScrollBar().setValue(0)
         self.benchmark_feedback.setText(payload["summary"])
-        self.progress.setVisible(False)
-        self.bench_button.setEnabled(True)
+        self._set_benchmark_busy(False)
 
     def _draw_benchmark_payload(self, p: dict):
         c = THEMES[self.theme]
@@ -3681,7 +3706,7 @@ class ControlPanel(QWidget):
             ax_top.set_xlabel("Kayıt Sayısı (n)")
             ax_top.set_ylabel("Süre (ms)")
             ax_top.set_title(
-                "Sıralama Çalışma Süresi (C11)" if suite == "sort" else "Toplu Sorgu Süresi (250 Sorgu, C11)",
+                f"Sıralama · {p['distribution']} (C11)" if suite == "sort" else "Toplu Sorgu Süresi (250 Sorgu, C11)",
                 color=c["chart_text"],
                 fontsize=10.5,
                 fontweight="bold",
@@ -3723,7 +3748,7 @@ class ControlPanel(QWidget):
             ax_top.bar([i + w / 2 for i in idx_x], p["series_b"], width=w, color=PASTEL_LAVENDER, edgecolor=PASTEL_PLUM, label=p["label_b"])
             ax_top.set_xticks(idx_x, labels)
             ax_top.set_ylabel("Süre (ms)")
-            ax_top.set_title("Merkez Ankara (42.325 Düğüm) Rota Arama Süresi", color=c["chart_text"], fontsize=10.5, fontweight="bold")
+            ax_top.set_title(f"Rota arama süresi · {p['node_count']:,} düğüm", color=c["chart_text"], fontsize=10.5, fontweight="bold")
 
             ax_bot.bar([i - w / 2 for i in idx_x], p["bar_a"], width=w, color=PASTEL_PINK, edgecolor=PASTEL_ROSE, label=p["label_a"])
             ax_bot.bar([i + w / 2 for i in idx_x], p["bar_b"], width=w, color=PASTEL_LAVENDER, edgecolor=PASTEL_PLUM, label=p["label_b"])
@@ -3766,9 +3791,10 @@ class ControlPanel(QWidget):
             spine.set_color(c["border"])
 
     def _benchmark_failed(self, message: str):
+        self._clear_benchmark()
+        self.benchmark_feedback.show()
         self.benchmark_feedback.setText(f"Performans analizi başarısız: {message}")
-        self.progress.setVisible(False)
-        self.bench_button.setEnabled(True)
+        self._set_benchmark_busy(False)
 
 
 if __name__ == "__main__":
