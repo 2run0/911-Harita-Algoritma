@@ -26,7 +26,7 @@ Python 3.10 veya üstü gerekir. Tam komuta merkezi için PyQt6, matplotlib ve G
 
 ```bash
 # Python bağımlılıkları
-python -m pip install PyQt6 matplotlib
+python -m pip install PyQt6 matplotlib psutil
 
 # C motorunu derle (ilk kurulumda)
 python python_app/build_engine.py
@@ -53,6 +53,7 @@ python benchmarks/sort_benchmark.py
 python benchmarks/search_benchmark.py
 python benchmarks/pathfinding_benchmark.py
 python benchmarks/dispatch_benchmark.py
+python benchmarks/small_dispatch_benchmark.py
 python benchmarks/crisis_benchmark.py
 ```
 
@@ -60,6 +61,12 @@ python benchmarks/crisis_benchmark.py
 
 Benchmark sonuçları `benchmarks/results/` dizininde tutulur; betiklerin tekrar sayısı ve veri boyutları algoritmaya göre değişir. Kaynak atama modelinin varsayımları ve sınırları için [`docs/dispatch_model.md`](docs/dispatch_model.md) dosyasına bakın.
 
+
+## Deney özeti
+
+**Analiz → Deney özeti** penceresi son toplu çalıştırmanın sonuçlarını açar. Kriz sekmesinde üç afet için 10 farklı tohumun ortalaması ve standart sapması yer alır. Küçük atamalar sekmesinde Greedy, Knapsack ve kesin seçim aynı örneklerde karşılaştırılır. Bellek sekmesinin üst satırı açık uygulamanın RAM kullanımını saniyede bir yeniler. Alttaki tablo ayrı çalışan kriz deneyinin kayıtlı ölçümleridir. Canlı bellek ve toplu kriz deneyi için `psutil` gerekir.
+
+**Kriz karşılaştırması** düğmesi hızlı gösterim için tek tohum kullanır. Tüm kayıtları güncellemek için `python benchmarks/run_all.py` çalıştırılır.
 
 ## Algoritmalar ve deneyler
 

@@ -1,5 +1,6 @@
 {
-  "started": "2026-12-22T21:03:02.015758+03:00",
+  "psutil": "7.2.2",
+  "started": "2026-12-22T21:20:13.572110+03:00",
   "os": "Windows-11-10.0.26300-SP0",
   "cpu": "Intel64 Family 6 Model 158 Stepping 10, GenuineIntel",
   "python": "3.12.6",
@@ -10,11 +11,12 @@
     "c_core/pathfinding.c": "95017bad8a46327e930041b215451e13dd5c0c3f90407bc6b71c36850e10b723",
     "c_core/searching.c": "38892fa4f3c1b7f683f5721556f91e9bfe965174d2962ea3767438e970053eba",
     "c_core/sorting.c": "05823bfaf0abe38066b300161258c6045b392c980cc34d948cbab1421e0af77a",
-    "benchmarks/crisis_benchmark.py": "4d80de25b8d418da1ef6b49321483576a4fccf5983f3078d31d6b0bcdaa43516",
+    "benchmarks/crisis_benchmark.py": "ceb97f0c7120bbe0cbc76b198339dc63227d92fa6e296fc8ec1cedad9963523f",
     "benchmarks/dispatch_benchmark.py": "2547b5f5798b3e95b35c38e4d09203df474e9d68d08af57ec9c8a6f8a8ee5c17",
     "benchmarks/pathfinding_benchmark.py": "47a74d7c79ded80065bee28d3faa19d8b1420765e4bbb0f2cb25be44ed5dd0da",
-    "benchmarks/run_all.py": "2a780342e05b21031a18077e3771089ccc9e1f9b40c617ecbff601b6fb79bd07",
+    "benchmarks/run_all.py": "b1cae242428639cd3551c115feadd8724d43e029219301d9bf523790633e4c97",
     "benchmarks/search_benchmark.py": "d9563cbfc525cae1d4d325e05b14745e79dbb4e3358697f4d3c952295fe99e3a",
+    "benchmarks/small_dispatch_benchmark.py": "5e80e84ceb397e2efa64c6ef6eaecf2ad2576a967e3bbb5a8c9354e03491be19",
     "benchmarks/sort_benchmark.py": "8fa97c1e136df6dc0bdd7ae2e296c9d704d58fdc8ca34232c59afa96e3707f9d",
     "benchmarks/ui_load.py": "6f028a40e4103a682c6207d8bc464b615e5f233f9b0419b5b13b308b4c1a22ff",
     "python_app/experiment_inputs.py": "7ac143db91813097ede11067244c759310e035b33021e5451afe684d06e97c3f",
@@ -24,10 +26,14 @@
     "data/ankara_merkez.json.gz": "9462b81dd19b79fafebf754e4933a11fc6881549365cc6f19ac5653966be8ae2",
     "data/ankara_yenimahalle.json": "657e080e23c846bc0d113407723f15b86689d946ae484ce10c2eb9790cde83a5",
     "python_app/build_engine.py": "c8cb0ceab7e4e50570cade50ce00376f1e0a1b167d754cab685ba1c4c205588b",
-    "sort_results.csv": "1277ec3da1ac411cc6cb28184a5e49f218a211e4cfe5c8bea65bc6dfbba81d5a",
-    "search_results.csv": "2b5863bb2b9097d768f253a7060da679b9e7540a89e9e65da1043196332a4707",
-    "pathfinding_results.csv": "1a7ae055d3806dfeb7ec94757c938a2edf802c42426ada0cf498d22b25b12202",
-    "dispatch_results.csv": "1c2ad3dd98f3c000bba22b3744415f60422e78efa4432d37eaecbfba88f6a8b3",
-    "crisis_results.csv": "abe6fc5345d4eb09ea459149fa3a3589c05b51adf45976c9234f07339b1a080c"
+    "sort_results.csv": "3d80d682dc11a903f1007b9206b730731b2e02e964fdfa5e1efcb5b3364b4aea",
+    "search_results.csv": "1270d67fbb04c15dc1a0a63bfcdb43a116d0f37d06992c6d7f222a13c336b026",
+    "pathfinding_results.csv": "dbd990a4db91ee300feac0af76478292b83753fb5a85524d8a71feb42465ab19",
+    "dispatch_results.csv": "094cdd6dbbc76f71c8d06537382b06105cabcae0bae004cb784c1af548e23be5",
+    "small_dispatch_results.csv": "7b944ededcfc0d93feeaf5efce7d1af640b8523361770f90af49e034eeba35e1",
+    "crisis_results.csv": "618044fe4fd609fa114e50726c56f2bc09943655d58ff6499c85e3ce5e88be3f",
+    "crisis_summary.csv": "c9572cdc93ddfaf1188c85fd2b4f4d9ec00daebfa9e7f1f77b4915af834f12d2",
+    "small_dispatch_summary.csv": "2d49d2f740a35074e76e17124571930abc2c2fec1b50e831f9f11dd9004cc6c5",
+    "memory_results.csv": "d97646644670dc54e0eaf04685252914badd070b0942acc6646fec307457e91d"
   }
 }

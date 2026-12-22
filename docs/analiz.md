@@ -27,24 +27,43 @@ Proje kökünde `python benchmarks/run_all.py` C motorunu derler, deneyleri sır
 - [Arama](../benchmarks/results/search_results.csv) için aynı boyutlarda tohum 2026+n, paket başına 250 sorgu ve yaklaşık %85 isabet kullanılır. Sorgular iki yönteme aynı sırada verilir. Sıralı dizi hazırsa O(q log n), ilk hazırlıkla O(n log n + q log n), doğrusal aramada O(qn) süre gerekir. Saf arama ek dizi ayırmaz. Sırala ve ara deneyindeki n × sizeof(Call) kopya alanı hesaplanır. Kopyalama süre dışında, sıralama süre içindedir.
 - [Rota](../benchmarks/results/pathfinding_results.csv) için yön bilgisine göre oluşturulan mesafe grafında Yenimahalle, Ankara Merkez ve beş sentetik boyut kullanılır. Ankara'da sabit 4056 → 25233 rotasına ek olarak tohum 317 ile on çift seçilir. Her çift on kez ölçülür. Sentetik ızgaraların tohumu 317+n'dir. Maliyet farkı en çok 0,0001 metre ise ulaşılabilir yollar eşit sayılır. Bellek C çalışma dizilerinin boyutuna dayanır. Canlı simülasyon dakika, bu deney metre kullanır.
 - [Atama](../benchmarks/results/dispatch_results.csv) için 20–1.000 değişken maliyetli çağrı, rastgele ve Greedy'nin zorlandığı iki veri ailesi kullanılır. Temel tohum 2026+n, ikinci ailede ek 999'dur. DP tablosu kapasiteyle büyüdüğü için üst boyut 1.000'dir. C ek alanı Greedy için 16n, DP için (W+1)(8+n) bayttır. Optimumdan yüzde uzaklık 100 × (DP − Greedy) / DP ile hesaplanır. DP sıfırken fark sıfır alınır.
-- [Kriz](../benchmarks/results/crisis_results.csv) deneyinde üç senaryo, merkez başına bir ekip, 12 dk başlangıç sınırı ve 60 sanal dakikalık pencere kullanılır. İlk dalga tohumu 2026, 12. ve 24. dakika ek çağrıları için 2103'tür. Her çifte aynı yollar ve çağrılar verilir. Atama, rota ve sıralama ayrı ayrı değiştirilir. Her ayar tek deterministik akıştır. Her çağrı 1–3 ekip gerektirir. Varış ortalaması yalnızca gerekli tüm ekiplerin ulaştığı çağrıları kapsar. Kritik bekleyenler önceliği 5 olanlardır. Atanan ve tamamlanan puan, bekleme bonusu hariç öncelik toplamının 100 katıdır.
+- [Kriz](../benchmarks/results/crisis_results.csv) deneyinde üç senaryo, merkez başına bir ekip, 12 dk başlangıç sınırı ve 60 sanal dakikalık pencere kullanılır. İlk dalga için 2026–2035 tohumları kullanılır. 12. ve 24. dakikalardaki çağrılar ilk tohuma 77 eklenerek oluşturulan ikinci plandan alınır. Her çifte aynı yollar ve çağrılar verilir. Atama, rota ve sıralama ayrı ayrı değiştirilir. Her ayarda 10 akış vardır. [Özet](../benchmarks/results/crisis_summary.csv) aritmetik ortalama ve örnek standart sapmasını içerir. Varış olmayan koşular varış süresi ortalamasından çıkarılır. Her koşu eşit ağırlıktadır. Her çağrı 1–3 ekip gerektirir. Varış ortalaması yalnızca gerekli tüm ekiplerin ulaştığı çağrıları kapsar. Kritik bekleyenler önceliği 5 olanlardır. Atanan ve tamamlanan puan, bekleme bonusu hariç öncelik toplamının 100 katıdır.
 
 ## Bulgular
 
-- 50.000 rastgele çağrıda Merge 5,761 ms, Heap 7,639 ms sürdü. İkisi de doğru sıraladı. Merge eşit puanların sırasını korudu. Heap için 20.060 komşu sıra ihlali görüldü. Kararsızlık sıralama hatası değildir.
-- 50.000 eşit puanlı çağrıda Heap 0,555 ms, Merge 1,911 ms sürdü. Heap 49.998 sıra ihlali üretti. Eşit puanlarda geliş sırası korunacaksa Merge tercih edilir.
-- 50.000 kayıtta 250 sorgu doğrusal aramada 3,881 ms, hazır sıralı dizide 0,020 ms, sıralama dahil 4,717 ms sürdü. İlk pakette doğrusal arama daha hızlıydı. Sıralı veri yeniden kullanıldığında hazırlık maliyeti tekrarlanmaz.
+- 50.000 rastgele çağrıda Merge 4,340 ms, Heap 5,664 ms sürdü. İkisi de doğru sıraladı. Merge eşit puanların sırasını korudu. Heap için 20.060 komşu sıra ihlali görüldü. Kararsızlık sıralama hatası değildir.
+- 50.000 eşit puanlı çağrıda Heap 0,388 ms, Merge 1,797 ms sürdü. Heap 49.998 sıra ihlali üretti. Eşit puanlarda geliş sırası korunacaksa Merge tercih edilir.
+- 50.000 kayıtta 250 sorgu doğrusal aramada 3,830 ms, hazır sıralı dizide 0,020 ms, sıralama dahil 4,891 ms sürdü. İlk pakette doğrusal arama daha hızlıydı. Sıralı veri yeniden kullanıldığında hazırlık maliyeti tekrarlanmaz.
 - Ankara Merkez'deki 11 çiftte maliyetler eşitti. Sabit rotada iki yöntem de 8.176,69 m buldu. A* 6.693, Dijkstra 27.198 kavşak taradı. %75,39 azalma bu rotaya aittir.
 - 1.000 rastgele çağrıda Greedy 147.378, DP 147.409 puan aldı. Fark %0,021 iken 20 çağrılık zor örnekte %10,735 oldu. Greedy'nin kaybı girdi dağılımına bağlıdır.
-Kriz deneyinde toplam tamamlanan görev sayısı, tamamlanan öncelik puanı ve kalan kritik çağrı sayısı birlikte değerlendirilir. Aşağıdaki çiftlerde ilk değer Greedy, ikinci değer Knapsack sonucudur.
+
+Kriz deneyinde toplam tamamlanan görev sayısı, tamamlanan öncelik puanı ve kalan kritik çağrı sayısı birlikte değerlendirilir. Tabloda her hücrede önce Greedy, sonra Knapsack için 10 koşunun ortalaması ± örnek standart sapması verilmiştir.
 
 | Senaryo | Tamamlanan | Tamamlanan puan | Kritik bekleyen |
 |---|---:|---:|---:|
-| deprem_merkez | 40 / 40 | 14700 / 14400 | 9 / 9 |
-| zincirleme_kaza | 34 / 34 | 12800 / 12800 | 2 / 3 |
-| sanayi_yangini | 23 / 23 | 7900 / 7900 | 16 / 16 |
+| deprem_merkez | 35,9 ± 2,6 / 36,1 ± 2,1 | 13550,0 ± 1006,9 / 13660,0 ± 814,0 | 7,5 ± 2,7 / 7,7 ± 2,7 |
+| zincirleme_kaza | 32,7 ± 2,7 / 32,2 ± 2,3 | 12060,0 ± 844,9 / 11990,0 ± 868,5 | 1,6 ± 1,0 / 1,8 ± 1,2 |
+| sanayi_yangini | 31,4 ± 4,4 / 31,7 ± 4,7 | 11090,0 ± 1540,2 / 11220,0 ± 1588,0 | 9,3 ± 3,5 / 9,4 ± 3,4 |
 
 Tek adımda yüksek puanlı çağrıları seçmek bütün senaryoda en fazla görevin tamamlanmasını garanti etmez.
+
+## Küçük atamalarda kesin çözümle karşılaştırma
+
+[Dört ekipli deney](../benchmarks/results/small_dispatch_summary.csv) her boyutta 30 tohumla (2026–2055) 2–8 çağrı üretir. Üç ekip ortak bölgeye, biri yalnız uzak bölgeye ulaşır. Ortak bölgedeki çağrılar 1–3, uzak bölgedekiler bir ekip ister. Her tohumda yöntemler aynı çağrıları alır. Çalışma sırası dönüşümlüdür. Önce kritik çağrı sayısı, eşitlikte puan en yüksek olmalıdır. Yüzde fark yalnız kritik sayısı eşitse ve en iyi puan pozitifse hesaplanır. Kritik kayıp ayrıca sayılır.
+
+| Yöntem | Optimuma ulaşan örnek | 8 çağrıda ortalama puan | 8 çağrıda süre (ms) |
+|---|---:|---:|---:|
+| Greedy | 199/210 | 1146,03 | 0,078 |
+| Knapsack | 201/210 | 1172,77 | 0,071 |
+| Kesin | 210/210 | 1212,90 | 0,702 |
+
+Süre seçim, yardımcı sıralama ve ekip eşleştirme sürelerinin toplamıdır. Rota, puan hazırlığı ve doğrulama hariçtir. Kesin yöntem aynı alt küme denetimini referansla paylaşır. Bu satır seçilen optimumun ekiplere atanabildiğini kontrol eder. Bağımsız [doğruluk testi](../tests/test_experiments.py) aynı 210 girdide her çağrı için boş ekip kombinasyonlarını deneyerek her dolu ekip kümesinin en iyi puanını saklar. Bu denetim Hall koşulunu kullanmaz. Greedy ve Knapsack C köprüsünü, kesin seçim Python kodunu kullanır. Kapasiteye göre en yüksek puanı bulan Knapsack, ekiplerin erişebileceği bölgeler farklı olduğunda puan kaybedebilir.
+
+## Gerçek bellek ölçümü
+
+`psutil` işletim sisteminden sürecin fiziksel bellekte bulunan sayfalarının büyüklüğünü (RSS) okur. [Kriz kayıtları](../benchmarks/results/memory_results.csv) her A/B çiftinin öncesinde ve sonrasında alınan örnekleri içerir. Harita ve ortak graf belleğe yüklüdür. İşlem aynı süreçte devam ettiğinden bellek yöneticisinin tuttuğu alan da sayılır. İki örneğin farkı tek bir algoritmanın maliyetini veya anlık tepeyi vermez. 1 MiB = 1.048.576 bayttır.
+
+Arayüzdeki canlı değer ayrı bir sürece, açık komuta merkezine aittir. Windows'ta işletim sisteminin sunduğu en yüksek çalışma kümesi de gösterilir. Algoritma tamponlarının teorik boyutları ayrı tutulur.
 
 ## Doğruluk ve hazır araçlar
 

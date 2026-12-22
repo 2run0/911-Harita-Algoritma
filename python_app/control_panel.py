@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import csv
 import ctypes
 import math
 import random
@@ -2061,6 +2062,9 @@ class ControlPanel(QWidget):
         self.btn_mode_bench.setObjectName("segmentButton")
         mode_row.addWidget(self.btn_mode_ab, 1)
         mode_row.addWidget(self.btn_mode_bench, 1)
+        self.study_button = QPushButton("Deney özeti")
+        self.study_button.clicked.connect(self._study_results)
+        mode_row.addWidget(self.study_button)
         analiz_layout.addLayout(mode_row)
 
         self.analysis_stack = QStackedWidget()
@@ -2507,6 +2511,109 @@ class ControlPanel(QWidget):
         main = metrics["mission"]["nodes"]
         self.result_methods.setText(f"{methods}\nGörev taraması {main:,}   ·   Toplam {visited}{comparison}")
         self.metric_button.setToolTip(f"Tüm rota hesapları · {visited} kavşak")
+
+    def _study_results(self):
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Deney özeti")
+        layout = QVBoxLayout(dialog)
+        tabs = QTabWidget()
+        layout.addWidget(tabs)
+        path = ROOT / "benchmarks" / "results"
+
+        def read(name):
+            with (path / name).open(encoding="utf8", newline="") as f:
+                return list(csv.DictReader(f))
+
+        def page(title, caption, headers, rows):
+            box = QWidget()
+            body = QVBoxLayout(box)
+            note = QLabel(caption)
+            note.setWordWrap(True)
+            body.addWidget(note)
+            table = QTableWidget(len(rows), len(headers))
+            table.setHorizontalHeaderLabels(headers)
+            table.setAlternatingRowColors(True)
+            table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+            table.verticalHeader().hide()
+            for i, row in enumerate(rows):
+                for j, value in enumerate(row):
+                    item = QTableWidgetItem(str(value))
+                    item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                    table.setItem(i, j, item)
+            body.addWidget(table)
+            tabs.addTab(box, title)
+            table.ensurePolished()
+            table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+            table.horizontalHeader().setStretchLastSection(True)
+            table.horizontalHeader().setMinimumSectionSize(88)
+            return body
+
+        def spread(row, key, decimals=1):
+            avg, sd = row[key + "_ort"], row[key + "_sd"]
+            if not avg or not sd:
+                return "—"
+            return f"{float(avg):.{decimals}f} ± {float(sd):.{decimals}f}"
+
+        try:
+            short_names = {"deprem_merkez": "Deprem", "zincirleme_kaza": "Zincirleme kaza",
+                           "sanayi_yangini": "Sanayi yangını"}
+            crisis = read("crisis_summary.csv")
+            small = read("small_dispatch_summary.csv")
+            memory = read("memory_results.csv")
+            rows = []
+            for r in crisis:
+                label = AB_MODES[r["degisken"]][2 if r["grup"] == "A" else 3]
+                rows.append([short_names[r["senaryo"]], r["degisken"], label,
+                             spread(r, "tamamlanan"), spread(r, "tamamlanan_puan", 0),
+                             spread(r, "kritik_bekleyen"), spread(r, "ort_varis_dk"),
+                             spread(r, "toplam_adim_ms", 0)])
+            page("Kriz", "Kayıtlı sonuçlar · 10 tohum × 60 sanal dakika · Ortalama ± standart sapma",
+                 ["Senaryo", "Deney", "Yöntem", "Biten", "Biten puan", "Kritik bekleyen",
+                  "Varış (dk)", "Süre (ms)"], rows)
+            names = {"greedy": "Greedy", "knapsack": "Knapsack", "exact": "Kesin"}
+            rows = [[r["n"], names[r["yontem"]], f'{r["optimum"]}/{r["tekrar"]}',
+                     r["kritik_kayip"], spread(r, "puan", 0),
+                     f'{float(r["fark_yuzde"]):.2f}%' if r["fark_yuzde"] else "—",
+                     spread(r, "toplam_ms", 3)] for r in small]
+            page("Küçük atamalar", "Kayıtlı sonuçlar · 4 ekip, her boyutta 30 örnek. "
+                 "Puan farkı eşit kritik sayısında hesaplanır. Süre seçim, yardımcı sıra ve eşleştirmeyi kapsar.",
+                 ["Çağrı", "Yöntem", "Optimum", "Kritik kayıplı tur", "Puan", "Ort. fark",
+                  "Süre (ms)"], rows)
+            samples = [float(r[k]) for r in memory for k in ("once_rss_mib", "sonra_rss_mib")]
+            if not samples:
+                raise ValueError("Bellek örnekleri boş")
+            box = page("Bellek", "Kayıtlı kriz deneylerinde işlem belleği (RSS) · "
+                       f"{len(samples)} ölçüm · {min(samples):.1f} – {max(samples):.1f} MiB",
+                       ["Tohum", "Senaryo", "Deney", "Önce (MiB)", "Sonra (MiB)"],
+                       [[r["tohum"], short_names[r["senaryo"]], r["degisken"],
+                         r["once_rss_mib"], r["sonra_rss_mib"]] for r in memory])
+        except (OSError, ValueError, KeyError, csv.Error) as exc:
+            dialog.deleteLater()
+            QMessageBox.warning(self, "Deney özeti", f"Deney sonuçları okunamadı. {exc}")
+            return
+        live = QLabel()
+        box.insertWidget(0, live)
+        try:
+            import psutil
+            process = psutil.Process()
+
+            def refresh():
+                info = process.memory_info()
+                peak = getattr(info, "peak_wset", None)
+                text = f"Canlı uygulama · RAM {info.rss / 2**20:.1f} MiB"
+                if peak:
+                    text += f"   ·   Açılıştan beri en yüksek {peak / 2**20:.1f} MiB"
+                live.setText(text)
+
+            timer = QTimer(dialog)
+            timer.timeout.connect(refresh)
+            timer.start(1000)
+            refresh()
+        except (ImportError, OSError):
+            live.setText("Canlı bellek ölçümü için psutil gerekli.")
+        dialog.resize(1020, 620)
+        dialog.exec()
+        dialog.deleteLater()
 
     def _route_details(self):
         dialog = QDialog(self)
@@ -3561,8 +3668,8 @@ class ControlPanel(QWidget):
                 ax_bot.set_ylabel("Ortalama Adım / Sorgu")
                 ax_bot.set_title("Karşılaştırma Adım Sayısı (O(n) vs O(log n))", color=c["chart_text"], fontsize=10.5, fontweight="bold")
             else:
-                ax_bot.set_ylabel("Tepe Bellek (MiB)")
-                ax_bot.set_title("Tepe Bellek Kullanımı", color=c["chart_text"], fontsize=10.5, fontweight="bold")
+                ax_bot.set_ylabel("Tahmini bellek (MiB)")
+                ax_bot.set_title("Python tepe tahsisi + teorik C tamponu", color=c["chart_text"], fontsize=10.5, fontweight="bold")
             ax_bot.set_xticks(idx_x, [f"{n:,}" for n in xs])
             ax_bot.set_xlabel("Kayıt Sayısı (n)")
 

@@ -20,6 +20,27 @@ class PanelTest(unittest.TestCase):
     def setUp(self):
         self.panel.reset_simulation()
 
+    def test_study_dialog(self):
+        from PyQt6.QtCore import QTimer
+        from PyQt6.QtWidgets import QLabel, QTableWidget, QTabWidget
+        snapshots = []
+
+        def inspect():
+            dialog = self.app.activeModalWidget()
+            tabs = dialog.findChild(QTabWidget)
+            if tabs:
+                for i in range(tabs.count()):
+                    tabs.setCurrentIndex(i)
+                    table = tabs.widget(i).findChild(QTableWidget)
+                    snapshots.append((tabs.tabText(i), table.rowCount()))
+                snapshots.append(any("Canlı uygulama" in label.text()
+                                     for label in tabs.widget(2).findChildren(QLabel)))
+            dialog.accept()
+
+        QTimer.singleShot(100, inspect)
+        self.panel.study_button.click()
+        self.assertEqual(snapshots, [("Kriz", 18), ("Küçük atamalar", 21), ("Bellek", 90), True])
+
     def test_search_filters_and_history(self):
         p = self.panel
         p.priority_spin.setValue(3)
