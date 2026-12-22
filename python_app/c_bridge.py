@@ -340,6 +340,8 @@ class CSRGraph:
                 lon_list[idx] = float(node.get("lon", 0.0))
 
         adj_maps: list[dict[int, float]] = [{} for _ in range(self.n)]
+        # Paralel bağlantılarda isim de en düşük maliyetli kenara ait olmalı.
+        names = [{} for _ in range(self.n)]
         max_speed_kmh = 50.0
         for edge in edges:
             u = int(edge["u"])
@@ -366,13 +368,16 @@ class CSRGraph:
                 weight = max(0.0, dist_m)
             else:
                 raise ValueError(f"Bilinmeyen weight_mode: {weight_mode}")
+            name = (edge.get("name") or "").strip()
             prev_uv = adj_maps[u].get(v)
             if prev_uv is None or weight < prev_uv:
                 adj_maps[u][v] = weight
+                names[u][v] = name
             if undirected or edge.get("oneway") is False:
                 prev_vu = adj_maps[v].get(u)
                 if prev_vu is None or weight < prev_vu:
                     adj_maps[v][u] = weight
+                    names[v][u] = name
 
         row_ptr = [0] * (self.n + 1)
         col_idx: list[int] = []
@@ -399,6 +404,8 @@ class CSRGraph:
         self._base_scale = self.heuristic_scale = scale * (1 - 1e-8)
         self._base_weights = list(weights)
         self._edge_index = edge_index
+        self._edge_names = [names[u][v] for u, v in edge_index]
+        self._incoming = None
         self._modified_edges: dict[tuple[int, int], float] = {}
         self.row_ptr = (ctypes.c_int32 * (self.n + 1))(*row_ptr)
         self.col_idx = (ctypes.c_int32 * self.m)(*col_idx)
@@ -408,6 +415,18 @@ class CSRGraph:
         self._path_buf = (ctypes.c_int32 * max(1, self.n))()
         self._visited_buf = (ctypes.c_int32 * max(1, self.n))()
         self._dist_all_buf = (ctypes.c_double * max(1, self.n))()
+
+    def edge_name(self, u, v):
+        return self._edge_names[self._edge_index[u, v]]
+
+    def incoming_to(self, v):
+        # Yalnız haritada koridor seçildiğinde ters komşuluk gerekir.
+        if self._incoming is None:
+            incoming = [[] for _ in range(self.n)]
+            for a, b in self._edge_index:
+                incoming[b].append(a)
+            self._incoming = incoming
+        return self._incoming[v]
 
     def edge_weight(self, u, v):
         return self.weights[self._edge_index[u, v]]

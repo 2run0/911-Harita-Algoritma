@@ -68,6 +68,53 @@ class PanelTest(unittest.TestCase):
             self.assertEqual(p.map_widget.selected_call_id, 0)
             p._execute_tick()
 
+    def test_protected_road_does_not_modify_cross_street_or_replay(self):
+        p = self.panel
+        p.map_widget.click_mode_combo.setCurrentIndex(2)
+        try:
+            # Boncuk Sokağı'ndaki tek parça istasyona bağlı. Umut Sokağı açık kalmalı.
+            p.on_map_node_clicked(3565)
+            self.assertIn("Yol seçilemedi", p.event_log.item(0).text())
+            self.assertFalse(p.engine.road_modifiers)
+            self.assertFalse(p._timeline)
+            self.assertFalse(p.replay_button.isEnabled())
+        finally:
+            p.map_widget.click_mode_combo.setCurrentIndex(0)
+
+    def test_kizilay_road_log_and_replay(self):
+        p = self.panel
+        graph = p.engine.csr_graph
+        original = graph.edge_weight(861, 839)
+        other = graph.edge_weight(861, 23257)
+        self.assertEqual(graph.edge_name(861, 23257), "Gazi Mustafa Kemal Bulvarı")
+        try:
+            for mode, text in [(2, "trafiğe kapatıldı"), (1, "3,2×")]:
+                p.reset_simulation()
+                p.map_widget.click_mode_combo.setCurrentIndex(mode)
+                p.on_map_node_clicked(861)
+                changes = p.engine.road_modifiers.copy()
+                self.assertIn((861, 839), changes)
+                self.assertNotIn((861, 23257), changes)
+                self.assertEqual(graph.edge_weight(861, 23257), other)
+                if mode == 1:
+                    self.assertAlmostEqual(graph.edge_weight(861, 839), original * 3.2)
+                else:
+                    self.assertGreaterEqual(graph.edge_weight(861, 839), 1e8)
+                self.assertEqual({graph.edge_name(*pair) for pair in changes},
+                                 {"15 Temmuz Milli İrade Meydanı"})
+                log = p.event_log.item(0).text()
+                self.assertIn("15 Temmuz Milli İrade Meydanı", log)
+                self.assertIn(text, log)
+                self.assertIn(f"{len(changes)} yol parçası", log)
+                p.replay_run()
+                self.assertEqual(p.engine.road_modifiers, changes)
+                self.assertEqual(p.event_log.item(0).text(), log)
+                p.clear_all_road_modifiers()
+                self.assertEqual(graph.edge_weight(861, 839), original)
+                self.assertFalse(p.engine.road_modifiers)
+        finally:
+            p.map_widget.click_mode_combo.setCurrentIndex(0)
+
     def test_replay_road_only_at_zero(self):
         p = self.panel
         p.map_widget.click_mode_combo.setCurrentIndex(1)

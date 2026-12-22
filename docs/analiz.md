@@ -15,25 +15,54 @@ n kayıt sayısı, q sorgu sayısı, V kavşak sayısı, E yönlü bağlantı sa
 | Greedy | O(n log n) | O(n) | Oranları ve indisleri hesaplar, kararlı biçimde sıralar ve tarar. |
 | 0/1 Knapsack | O(n(W+1)) | O(n(W+1)) | Ters yönde güncellenen W+1 değer ve seçimleri geri almak için n × (W+1) bayt kullanır. W sayısal kapasite olduğundan sözde polinomdur. |
 
-CSR grafı O(V+E) alan kaplar. A* için katsayı, yuvarlanmış değerler de dahil her bağlantıda tahmini maliyetin gerçek maliyeti aşmamasını sağlar. Birden fazla başlangıç için toplu Dijkstra sonuçları s kaynakta O(sV) alan tutar. Ayrı rota önbelleğinde saklanan yol ve ziyaret listeleri bu sınıra dahil değildir.
+CSR grafı O(V+E) alan kaplar. Yol adları her bağlantı için bir başvuruyla saklanır. Elle yol seçiminde gelen bağlantıların dizini ilk kullanımda O(V+E) zamanda kurulur ve yeniden kullanılır. Sonraki seçimlerde en fazla dört kavşağın giriş ve çıkışları taranır. Yol değişikliği sonrası araçların yeniden rotalanması bu seçim maliyetine dahil değildir. A* için katsayı, yuvarlanmış değerler de dahil her bağlantıda tahmini maliyetin gerçek maliyeti aşmamasını sağlar. Birden fazla başlangıç için toplu Dijkstra sonuçları s kaynakta O(sV) alan tutar. Ayrı rota önbelleğinde saklanan yol ve ziyaret listeleri bu sınıra dahil değildir.
 
 Canlı seçimde W = k müsait ekip sayısıdır. Çağrı ağırlığı gereken ekip sayısıdır. Yol maliyetleri hazırken her çağrının en çok k ekip seçeneğini sıralamak O(nk log(k+1)), aday listelerini saklamak O(nk) gerektirir. Artırma yolu aramasında bir aday için en fazla k ekip üzerinden yeniden eşleştirme denenir. En kötü durumda O(nk²) zaman, ek O(k) arama alanı kullanılır. Seçimden sonra adayları sıralama O(n log n) tutar. [Karar kuralları](dispatch_model.md)
 
 ## Deney düzeni
 
-Proje kökünde `python benchmarks/run_all.py` C motorunu derler, deneyleri sırayla yürütür ve sonuçları yeniler. [Ortam kaydı](../benchmarks/results/environment.json) işletim sistemi, CPU, Python, GCC ve dosya özetlerini içerir. Bu ölçümde Windows 11, Python 3.12.6 ve GCC 16.2.0 kullanıldı. Derleme seçenekleri `-O2 -Wall -Wextra -std=c11 -shared`. Sıralama, arama, rota ve atama için üç eşit tekrar grubunun ortalaması alınır. _sd sütunları üç grup ortalamasının örnek standart sapmasını milisaniye cinsinden gösterir. Her satırdaki tekrar sayısı CSV'de yer alır. Tek makinedeki ortalamalar tüm sistemlere genellenemez.
+Proje kökünde `python benchmarks/run_all.py` C motorunu derler, deneyleri sırayla yürütür ve sonuçları yeniler. [Ortam kaydı](../benchmarks/results/environment.json) işletim sistemi, CPU, Python, GCC ve dosya özetlerini içerir. Bu ölçümde Windows 11, Python 3.12.6 ve GCC 16.2.0 kullanıldı. Derleme seçenekleri `-O2 -Wall -Wextra -std=c11 -shared`. C çekirdeğinin sıralama, arama, rota ve kapasiteye göre atama deneylerinde her yöntem aynı girdi üzerinde üç paket çalıştırır. CSV'deki `tekrar` bir paketteki çalıştırma sayısı, `paket` ise paket sayısıdır. Her satırda yöntem başına toplam çalıştırma sayısı bu iki değerin çarpımıdır. Süre, paket başına elde edilen ortalamaların aritmetik ortalamasıdır. `_sd` sütunları bu üç ortalamanın örnek standart sapmasını milisaniye cinsinden gösterir. Doğrulama ve bellek denetimi için yapılan ek çağrılar zamanlama tekrarlarına dahil edilmez.
 
-- [Sıralama](../benchmarks/results/sort_results.csv) için tohum 42. Her boyutta rastgele, azalan, artan, eşit puanlı, neredeyse sıralı ve %80 kritik girdiler üretilir. Neredeyse sıralı girdide azalan dizide n/100 çift yer değiştirir. Grafik rastgele girdiyi, CSV altı dağılımı kapsar. 100, 1.000, 5.000, 10.000 ve 50.000 çağrı için sırasıyla 300, 60, 20, 10 ve 5 tekrar yapılır. C süre ölçümü dışında Python tepe tahsisi tracemalloc ile ölçülür. Buna teorik C tamponu eklenir. Sonuç tüm işlemin fiziksel bellek ölçümü değildir.
-- [Arama](../benchmarks/results/search_results.csv) için aynı boyutlarda tohum 2026+n, paket başına 250 sorgu ve yaklaşık %85 isabet kullanılır. Sorgular iki yönteme aynı sırada verilir. Sıralı dizi hazırsa O(q log n), ilk hazırlıkla O(n log n + q log n), doğrusal aramada O(qn) süre gerekir. Saf arama ek dizi ayırmaz. Sırala ve ara deneyindeki n × sizeof(Call) kopya alanı hesaplanır. Kopyalama süre dışında, sıralama süre içindedir.
-- [Rota](../benchmarks/results/pathfinding_results.csv) için yön bilgisine göre oluşturulan mesafe grafında Yenimahalle, Ankara Merkez ve beş sentetik boyut kullanılır. Ankara'da sabit 4056 → 25233 rotasına ek olarak tohum 317 ile on çift seçilir. Her çift on kez ölçülür. Sentetik ızgaraların tohumu 317+n'dir. Maliyet farkı en çok 0,0001 metre ise ulaşılabilir yollar eşit sayılır. Bellek C çalışma dizilerinin boyutuna dayanır. Canlı simülasyon dakika, bu deney metre kullanır.
+| Girdi boyutu | Sıralama | Arama | Sentetik rota |
+|---|---:|---:|---:|
+| 100 | 3 × 300 = 900 | 3 × 80 = 240 | 3 × 100 = 300 |
+| 1.000 | 3 × 60 = 180 | 3 × 80 = 240 | 3 × 30 = 90 |
+| 5.000 | 3 × 20 = 60 | 3 × 25 = 75 | 3 × 15 = 45 |
+| 10.000 | 3 × 10 = 30 | 3 × 25 = 75 | 3 × 10 = 30 |
+| 50.000 | 3 × 5 = 15 | 3 × 8 = 24 | 3 × 5 = 15 |
+
+Aramada bir çalıştırma 250 sorgu içerir. Kapasiteye göre atamada 20, 50, 100, 250, 500 ve 1.000 çağrı için yöntem ve veri ailesi başına sırasıyla 240, 240, 120, 60, 30 ve 15 çalıştırma yapılır. Kriz ve küçük atama deneylerinde tekrarlar farklı tohumlardan gelir. Bu iki deneyde standart sapma koşular arasındaki değişimi gösterir.
+
+- [Sıralama](../benchmarks/results/sort_results.csv) için tohum 42. Her boyutta rastgele, azalan, artan, eşit puanlı, neredeyse sıralı ve %80 kritik girdiler üretilir. Neredeyse sıralı girdide azalan dizide n/100 çift yer değiştirir. Grafik rastgele girdiyi, CSV altı dağılımı kapsar. C süre ölçümü dışında Python tepe tahsisi tracemalloc ile ölçülür. Buna teorik C tamponu eklenir. Sonuç tüm işlemin fiziksel bellek ölçümü değildir.
+- [Arama](../benchmarks/results/search_results.csv) için aynı boyutlarda tohum 2026+n, çalıştırma başına 250 sorgu ve yaklaşık %85 isabet kullanılır. Sorgular iki yönteme aynı sırada verilir. Sıralı dizi hazırsa O(q log n), ilk hazırlıkla O(n log n + q log n), doğrusal aramada O(qn) süre gerekir. Saf arama ek dizi ayırmaz. Sırala ve ara deneyindeki n × sizeof(Call) kopya alanı hesaplanır. Kopyalama süre dışında, sıralama süre içindedir.
+- [Rota](../benchmarks/results/pathfinding_results.csv) için yön bilgisine göre oluşturulan mesafe grafında Yenimahalle, Ankara Merkez ve beş sentetik boyut kullanılır. Ankara'da sabit 4056 → 25233 rotasına ek olarak tohum 317 ile on çift seçilir. Merkez Ankara'daki 11 çiftin her birinde yöntem başına 3 × 10 = 30 ölçüm yapılır. Böylece Dijkstra ve A* için ayrı ayrı 330 çalıştırma elde edilir. Yenimahalle'de tek çift için yöntem başına 3 × 30 = 90 ölçüm yapılır. Sentetik ızgaraların tohumu 317+n'dir. Maliyet farkı en çok 0,0001 metre ise ulaşılabilir yollar eşit sayılır. Bellek C çalışma dizilerinin boyutuna dayanır. Canlı simülasyon dakika, bu deney metre kullanır.
 - [Atama](../benchmarks/results/dispatch_results.csv) için 20–1.000 değişken maliyetli çağrı, rastgele ve Greedy'nin zorlandığı iki veri ailesi kullanılır. Temel tohum 2026+n, ikinci ailede ek 999'dur. DP tablosu kapasiteyle büyüdüğü için üst boyut 1.000'dir. C ek alanı Greedy için 16n, DP için (W+1)(8+n) bayttır. Optimumdan yüzde uzaklık 100 × (DP − Greedy) / DP ile hesaplanır. DP sıfırken fark sıfır alınır.
 - [Kriz](../benchmarks/results/crisis_results.csv) deneyinde üç senaryo, merkez başına bir ekip, 12 dk başlangıç sınırı ve 60 sanal dakikalık pencere kullanılır. İlk dalga için 2026–2035 tohumları kullanılır. 12. ve 24. dakikalardaki çağrılar ilk tohuma 77 eklenerek oluşturulan ikinci plandan alınır. Her çifte aynı yollar ve çağrılar verilir. Atama, rota ve sıralama ayrı ayrı değiştirilir. Her ayarda 10 akış vardır. [Özet](../benchmarks/results/crisis_summary.csv) aritmetik ortalama ve örnek standart sapmasını içerir. Varış olmayan koşular varış süresi ortalamasından çıkarılır. Her koşu eşit ağırlıktadır. Her çağrı 1–3 ekip gerektirir. Varış ortalaması yalnızca gerekli tüm ekiplerin ulaştığı çağrıları kapsar. Kritik bekleyenler önceliği 5 olanlardır. Atanan ve tamamlanan puan, bekleme bonusu hariç öncelik toplamının 100 katıdır.
 
+## Ölçeklenebilirlik
+
+Aşağıdaki tablo aynı makinedeki kayıtlı koşuda 10.000 girdiden 50.000 girdiye geçişi gösterir. Sıralamada rastgele girdi, aramada aynı sayıda sorgu, rotada sentetik ızgara kullanıldı.
+
+| İşlem | 10.000 (ms) | 50.000 (ms) | Süre oranı |
+|---|---:|---:|---:|
+| Merge Sort | 0,733 | 5,354 | 7,30 kat |
+| Heap Sort | 0,756 | 10,365 | 13,70 kat |
+| Doğrusal arama | 0,755 | 4,708 | 6,24 kat |
+| Hazır dizide ikili arama | 0,0125 | 0,0245 | 1,96 kat |
+| Dijkstra | 0,510 | 3,706 | 7,27 kat |
+| A* | 0,161 | 1,145 | 7,13 kat |
+
+- Sıralamada n log₂ n ifadesi yaklaşık 5,87 kat artar. Ölçümde 50.000 kayıtta Merge için 5,354 ± 0,247 ms, Heap için 10,365 ± 2,965 ms elde edildi. Üç paket ve tek makineyle bu farkın her girdide korunacağı söylenemez. Bellek erişim düzeni ve sistem yükü süreyi etkileyebilir. Önbellek isabetleri ölçülmediği için farkı tek bir nedene bağlamak mümkün değildir. Merge tamponu 312,5 KiB'den 1.562,5 KiB'ye çıkar. Heap çekirdeğinin ek alanı sabit kalır.
+- Doğrusal aramanın sorgu başına ortalama adım sayısı 5.635'ten 27.689'a, ikili aramanınki 12,37'den 14,70'e çıkar. Sıralı dizi yeniden kullanıldıkça hazırlık maliyeti daha çok sorguya yayılır.
+- Izgarada bağlantı sayısı 39.600'den 199.104'e, çalışma dizilerinin alanı yaklaşık 322 KiB'den 1.611 KiB'ye çıkar. A* 50.000 düğümde 5.345, Dijkstra 30.936 düğüm taramıştır. Her boyutta başlangıç ve hedef değiştiği için zaman oranı yalnızca graf büyümesini ölçmez.
+- Rastgele atama deneyinde n 500'den 1.000'e, W 1.093'ten 2.205'e yükselir. DP'nin ek alanı 542,73 KiB'den 2.171,53 KiB'ye çıkar. İki boyutun birlikte büyümesi yaklaşık dört kat alan gerektirir. Greedy'nin ek alanı yaklaşık iki katına çıkar. Kesin yöntemde sekiz çağrı için en fazla 256 alt küme vardır. Her ek çağrı olası alt küme sayısını ikiye katlar.
+- Bu ölçümler tek tek algoritmaların maliyetini gösterir. 50.000 bekleyen çağrı sınırı bir kuyruk kapasitesidir. Uygulamanın o yükte belirli bir ekran yenileme hızını koruyacağı sonucuna varılamaz.
+
 ## Bulgular
 
-- 50.000 rastgele çağrıda Merge 8,360 ms, Heap 10,410 ms sürdü. İkisi de doğru sıraladı. Merge eşit puanların sırasını korudu. Heap için 20.060 komşu sıra ihlali görüldü. Kararsızlık sıralama hatası değildir.
-- 50.000 eşit puanlı çağrıda Heap 0,561 ms, Merge 2,394 ms sürdü. Heap 49.998 sıra ihlali üretti. Eşit puanlarda geliş sırası korunacaksa Merge tercih edilir.
-- 50.000 kayıtta 250 sorgu doğrusal aramada 4,882 ms, hazır sıralı dizide 0,029 ms, sıralama dahil 6,344 ms sürdü. İlk pakette doğrusal arama daha hızlıydı. Sıralı veri yeniden kullanıldığında hazırlık maliyeti tekrarlanmaz.
+- 50.000 rastgele çağrıda Merge 5,354 ms, Heap 10,365 ms sürdü. İkisi de doğru sıraladı. Merge eşit puanların sırasını korudu. Heap için 20.060 komşu sıra ihlali görüldü. Kararsızlık sıralama hatası değildir.
+- 50.000 eşit puanlı çağrıda Heap 0,489 ms, Merge 2,335 ms sürdü. Heap 49.998 sıra ihlali üretti. Eşit puanlarda geliş sırası korunacaksa Merge tercih edilir.
+- 50.000 kayıtta 250 sorgu doğrusal aramada 4,708 ms, hazır sıralı dizide 0,025 ms, sıralama dahil 5,723 ms sürdü. İlk pakette doğrusal arama daha hızlıydı. Sıralı veri yeniden kullanıldığında hazırlık maliyeti tekrarlanmaz.
 - Ankara Merkez'deki 11 çiftte maliyetler eşitti. Sabit rotada iki yöntem de 8.176,69 m buldu. A* 6.693, Dijkstra 27.198 kavşak taradı. %75,39 azalma bu rotaya aittir.
 - 1.000 rastgele çağrıda Greedy 147.378, DP 147.409 puan aldı. Fark %0,021 iken 20 çağrılık zor örnekte %10,735 oldu. Greedy'nin kaybı girdi dağılımına bağlıdır.
 
@@ -79,9 +108,9 @@ Tek adımda yüksek puanlı çağrıları seçmek bütün senaryoda en fazla gö
 
 | Yöntem | Optimuma ulaşan örnek | 8 çağrıda ortalama puan | 8 çağrıda süre (ms) |
 |---|---:|---:|---:|
-| Greedy | 199/210 | 1146,03 | 0,085 |
-| Knapsack | 201/210 | 1172,77 | 0,101 |
-| Kesin | 210/210 | 1212,90 | 0,873 |
+| Greedy | 199/210 | 1146,03 | 0,092 |
+| Knapsack | 201/210 | 1172,77 | 0,089 |
+| Kesin | 210/210 | 1212,90 | 0,838 |
 
 Süre seçim, yardımcı sıralama ve ekip eşleştirme sürelerinin toplamıdır. Rota, puan hazırlığı ve doğrulama hariçtir. Kesin yöntem aynı alt küme denetimini referansla paylaşır. Bu satır seçilen optimumun ekiplere atanabildiğini kontrol eder. Bağımsız [doğruluk testi](../tests/test_experiments.py) aynı 210 girdide her çağrı için boş ekip kombinasyonlarını deneyerek her dolu ekip kümesinin en iyi puanını saklar. Bu denetim Hall koşulunu kullanmaz. Greedy ve Knapsack C köprüsünü, kesin seçim Python kodunu kullanır. Kapasiteye göre en yüksek puanı bulan Knapsack, ekiplerin erişebileceği bölgeler farklı olduğunda puan kaybedebilir.
 
@@ -96,6 +125,7 @@ Arayüzdeki canlı değer ayrı bir sürece, açık komuta merkezine aittir. Win
 C dosyaları sıralama, arama, yığın, graf ve kaynak seçimi mantığını uygular. Python tarafında kullanılan yardımcı araçların görevleri aşağıdadır.
 
 - `sorted` uygun ekipleri süreye ve kimliğe göre deterministik sıralar. `min` en kısa uygun süreyi bulur. Deney girdisini sıralı hazırlayan `list.sort` ölçümden önce çalışır.
+- [Afet planı oluşturulurken](../python_app/scenarios.py) iç bölgede uygun kavşak yoksa `sorted` kavşakları merkeze olan uzaklığın karesine göre sıralar. Böylece küçük haritalarda da yakın kavşaklardan çağrı üretilebilir. İç ve dış yol adayları sabit tohumla karıştırılır. `list.sort` ana yolları önceye alırken eşit sınıftaki yolların karıştırılmış sırasını korur. Bu işlem, karşılaştırılan yöntemlere aynı yol kapanmalarını ve yoğunlukları vermek için plan başına bir kez yapılır. Plan hazırlama süresi simülasyon adımlarına ve C sıralama deneylerine dahil edilmez.
 - `bisect_right` animasyonda birikimli yol süreleri üzerinden aracın bulunduğu kenarı O(log n) sürede bulur. Çağrı arama deneyinde C uygulamaları çalışır.
 - `ctypes` C motoruna veri aktarır. PyQt6 ekranı ve olay döngüsünü, Matplotlib grafikleri, gzip ve JSON harita dosyalarını yönetir.
 - `random` aynı girdileri sabit tohumla yeniden üretir. `statistics` tekrarların ortalama ve örnek standart sapmasını hesaplar. `tracemalloc` Python tahsislerini ayrı bir geçişte izler.

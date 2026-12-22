@@ -60,4 +60,4 @@ Merge Sort için ek bellek, `n` adet `Call` tamponu ve O(log n) özyineleme yı�
 
 ## Varsayılan algoritma seçimi
 
-Simülasyonda varsayılan olarak Merge Sort seçilir. Eşit puandaki çağrıların geliş sırasını koruması, kuyruk davranışını daha öngörülebilir ve adil kılar. Ölçülen süre 50.000 ihbarda da hedefin altında kalmıştır. Belleğin kısıtlı olduğu veya kararlılığın gerekli olmadığı kullanımda Heap Sort, C çekirdeğinde O(1) ek alan seçeneği sunar.
+Simülasyonda varsayılan olarak Merge Sort seçilir. Eşit puandaki çağrıların geliş sırasını koruması, kuyruk davranışını daha öngörülebilir ve adil kılar. 50.000 rastgele ihbarda yöntem başına üç pakette beşer zamanlama yapıldı. Ölçülen süreler ve değişkenlik [ölçeklenebilirlik analizinde](analiz.md#ölçeklenebilirlik) verilmiştir. Belleğin kısıtlı olduğu veya kararlılığın gerekli olmadığı kullanımda Heap Sort, C çekirdeğinde O(1) ek alan seçeneği sunar.

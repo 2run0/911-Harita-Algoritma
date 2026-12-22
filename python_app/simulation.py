@@ -380,35 +380,43 @@ class SimulationEngine:
         if self.csr_graph is None:
             return [], []
 
-        # İstasyon düğümünün tam üstünü tamamen kilitlememek için komşuları seç
+        graph = self.csr_graph
         station_nodes = {nid for nids in self.stations.values() for nid in nids}
-        anchor_street = str(self.nodes[anchor_node_id].get("street", "")).strip()
-
+        street = (self.nodes[anchor_node_id].get("street") or "").strip()
         chosen_pairs: list[tuple[int, int]] = []
         visited_nodes = {anchor_node_id}
         curr = anchor_node_id
 
-        for _ in range(max(1, int(max_segments))):
-            neighbors = [
-                nb for nb in self.csr_graph.neighbors_of(curr)
-                if nb not in visited_nodes and nb not in station_nodes
-            ]
-            if not neighbors:
+        for _ in range(int(max_segments)):
+            # Önce gidiş yönünü izle. Tek yönlü yolun sonunda gerçek
+            # kenar yönünü koruyarak gelen bağlantıyı da seçebil.
+            candidates = [(curr, v, v) for v in graph.neighbors_of(curr)]
+            candidates.extend((u, curr, u) for u in graph.incoming_to(curr))
+            candidates = [(a, b, nxt) for a, b, nxt in candidates
+                          if nxt not in visited_nodes and nxt not in station_nodes]
+            if not candidates:
                 break
-            # Varsa aynı cadde adını taşıyan komşuyu tercih et
-            best_nb = neighbors[0]
-            if anchor_street:
-                for nb in neighbors:
-                    if str(self.nodes[nb].get("street", "")).strip() == anchor_street:
-                        best_nb = nb
-                        break
-            chosen_pairs.append((curr, best_nb))
-            visited_nodes.add(best_nb)
-            curr = best_nb
+            if not street:
+                # Adresi olmayan kavşakta farklı caddelerden birini tahmin etme.
+                names = {graph.edge_name(a, b) for a, b, _ in candidates}
+                names.discard("")
+                if len(names) > 1:
+                    break
+                street = next(iter(names), "")
+            match = next(((a, b, nxt) for a, b, nxt in candidates
+                          if graph.edge_name(a, b) == street), None)
+            if match is None:
+                break
+            a, b, curr = match
+            chosen_pairs.append((a, b))
+            visited_nodes.add(curr)
+            if not street:
+                break  # İsimsiz iki parçanın aynı cadde olduğunu varsayma.
 
         all_updated: list[tuple[int, int]] = []
         for a, b in chosen_pairs:
-            updated = self.csr_graph.set_edge_multiplier(a, b, multiplier, bidirectional=True)
+            same_reverse = graph.has_edge(b, a) and graph.edge_name(b, a) == street
+            updated = graph.set_edge_multiplier(a, b, multiplier, bidirectional=same_reverse)
             mult = float(multiplier)
             for pair in updated:
                 if abs(mult - 1.0) <= 1e-9:

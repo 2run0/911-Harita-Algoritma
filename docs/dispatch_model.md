@@ -8,6 +8,16 @@ Ankara Merkez grafında tek yönlü yollar yalnız kayıtlı yönde kullanılabi
 
 Kritik çağrılar (öncelik 5) açık rota varsa ilk dakikadan itibaren süre sınırından muaftır. Diğer çağrılarda normal akışta ilk 15 dakika için yol sınırı 30 dk, kriz karşılaştırmasında 12 dk'dır. Bekleme 15 dakikaya ulaşınca ulaşılabilir tüm ekipler aday olur. Bu eşik arayüzdeki gecikme işaretine dayanır ve bir simülasyon tercihidir. Yol bağlantısı veya ekip yoksa bekleme devam edebilir.
 
+## Haritadan yol seçimi
+
+Elle kapatma ve yoğunluk işlemleri aynı seçim kuralını kullanır. Kavşağın cadde adı, grafın yönlü bağlantılarındaki adlarla karşılaştırılır. Önce çıkışlar, ardından tek yönlü bir yolun sonundaki girişler değerlendirilir. Aynı adlı en fazla dört parça seçilir. Her parçanın gerçek yönü korunur. Karşı yöndeki bağlantı ancak aynı caddeye aitse değişir. Paralel kenarlarda en düşük maliyetli kayıt ve onun adı kullanılır.
+
+Kavşağın adı yoksa tek bir belirgin cadde varsa o seçilir. Birden çok olası cadde varsa seçim yapılmaz. Tüm bağlantılar isimsizse yalnız ilk uygun parça değiştirilir. Seçim istasyon düğümüne doğru ilerlemez. Uygun parça bulunamazsa kullanıcı bilgilendirilir ve tekrar oynatma kaydı değişmez. Operasyon kaydındaki sayı fiziksel parçaları ifade eder. İki yönü değişen bir parça bir kez sayılır.
+
+861 numaralı kavşakta işlem 15 Temmuz Milli İrade Meydanı üzerinde 861 → 839 → 1875 → 669 yolunu izler. 861 → 23257 bağlantısı Gazi Mustafa Kemal Bulvarı'na aittir ve açık kalır. [Arayüz testi](../tests/test_control_panel.py) bu örnekte kapatma, yoğunluk, tekrar oynatma ve eski maliyete dönüşü kontrol eder.
+
+[Harita testi](../tests/test_corridors.py) Ankara verisinde 42.325 kavşağı tarar. 29.597 kavşakta adlandırılmış bağlantılar, 12.724 kavşakta isimsiz tek parça seçilir. 3565, 4046, 11558 ve 25388 numaralı kavşaklarda eşleşen parçanın diğer ucunda istasyon olduğu için işlem uygulanmaz. Yol adları doğrudan kaynak haritadaki bağlantılardan doğrulanır. Kapatma ve yoğunluk aynı parçaları etkilemeli, yollar açıldığında eski maliyetler geri gelmelidir.
+
 ## Seçim
 
 Her çağrı aynı türden 1–3 ekip ister. Elle açılan çağrıda kullanıcı sayıyı seçer. Afet denemelerinde kritik yangınlara üç ekip, kalan yüksek öncelikli çağrıların çift sıra numaralı olanlarına iki ekip, diğerlerine bir ekip ayrılır. Sıra sıfırdan başlar. Bu dağılım simülasyona özgü bir varsayımdır. Örnek çağrı düğmesinde önceliği en az 4 olan çağrılar mümkünse iki ekip ister.

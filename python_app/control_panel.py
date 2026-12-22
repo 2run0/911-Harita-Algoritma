@@ -2717,7 +2717,7 @@ class ControlPanel(QWidget):
                     self._call_meta[c["id"]] = c
                 self.engine._prioritize()
             elif action == "road":
-                self.engine.apply_corridor_modifier(args[0], multiplier=args[1], max_segments=4, phase=args[2])
+                self._apply_road_change(*args)
             elif action == "clear_roads":
                 self.engine.clear_road_modifiers(args[0])
             else:
@@ -2799,18 +2799,28 @@ class ControlPanel(QWidget):
 
         mult = TRAFFIC_MULTIPLIER if mode == "traffic" else 0.0
         phase = self.map_widget.tick_phase
-        self._record_input("road", node_id, mult, phase)
-        pairs, rerouted = self.engine.apply_corridor_modifier(node_id, multiplier=mult, max_segments=4, phase=phase)
-        street = self.map_widget.nodes[node_id].get("resolved_street") or f"Kavşak {node_id}"
-        action_txt = f"{TRAFFIC_LABEL} yoğun trafik" if mult > 0 else "trafiğe kapatıldı (⛔)"
-        if pairs:
-            self._log(f"[dk {self.engine.now}] {street}: {len(pairs)} yol parçası {action_txt}.")
+        if self._apply_road_change(node_id, mult, phase):
+            self._record_input("road", node_id, mult, phase)
+            self._sync_ui()
+
+    def _apply_road_change(self, node_id, mult, phase):
+        pairs, rerouted = self.engine.apply_corridor_modifier(
+            node_id, multiplier=mult, max_segments=4, phase=phase)
+        if not pairs:
+            self._log(f"[dk {self.engine.now}] Kavşak {node_id} · Yol seçilemedi. "
+                      "Aynı cadde üzerindeki başka bir kavşağı seçin.")
+            return False
+        u, v = pairs[0]
+        street = self.engine.csr_graph.edge_name(u, v) or f"İsimsiz yol ({u} → {v})"
+        action_txt = (f"yoğun trafik ({mult:g}×)".replace(".", ",")
+                      if mult > 0 else "trafiğe kapatıldı")
+        self._log(f"[dk {self.engine.now}] {street} · {len(pairs)} yol parçası · {action_txt}.")
         for rr in rerouted:
             code = self._vehicle_codes.get(rr["arac_id"], f"EKP-{rr['arac_id']}")
             remaining = rr["yeni_kalan_dk"]
             status = "Açık yol bekliyor" if remaining is None else f"Yeni rota · {remaining} dk"
             self._log(f"[dk {self.engine.now}] {code} · {status}")
-        self._sync_ui()
+        return True
 
     # ==================== C11 #ID ARAMA (LINEAR VS BINARY) ====================
     def search_call_by_id(self):
