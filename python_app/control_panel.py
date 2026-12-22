@@ -49,7 +49,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from data.map_viewer import MapWidget
+from python_app.map_viewer import MapWidget
 from python_app.c_bridge import Call, bench_sort, heap_sort, load_engine, merge_sort
 from python_app.simulation import DONUSTE, MUDAHALEDE, MUSAIT, YOLDA, SimulationEngine
 
@@ -324,454 +324,105 @@ def _interpolate_polyline(points: list[QPointF], ratio: float) -> QPointF:
 
 
 class CachedMapWidget(MapWidget):
-    """QPixmap yol önbellekli ve 30 FPS akıcı ekip enterpolasyonlu 112 harita bileşeni."""
-
     node_selected = pyqtSignal(int)
 
     def __init__(self, json_path: str):
         super().__init__(json_path)
-        self.theme = "light"
-        self.call_records: list[dict] = []
-        self.vehicles: list[dict] = []
-        self.vehicle_codes: dict[int, str] = {}
-        self.selected_call_id: int | None = None
-        self.selected_vehicle_id: int | None = None
-        self.last_assigned_vehicle_id: int | None = None
-        self.last_clicked_node_id: int | None = None
-        self.show_visited: bool = False
-        self.show_local_roads: bool = False
-        self.show_station_labels: bool = False
-        self.show_calls: bool = True
-        self._zoom = 1.0
-        self._pan_offset = QPointF(0.0, 0.0)
-        self._pan_start: QPointF | None = None
+        self.embedded = True
+        self.theme = 'light'
+        self.call_records = []
+        self.vehicles = []
+        self.vehicle_codes = {}
+        self.selected_call_id = self.selected_vehicle_id = self.last_assigned_vehicle_id = self.last_clicked_node_id = None
+        self.show_visited = self.show_local_roads = self.show_station_labels = False
+        self.show_calls = True
+        self.tick_phase = 0.0
+        self.step_glide_active = False
+        self.step_glide_alpha = 1.0
+        self.prev_vehicle_screen_pos = {}
+        self._last_rendered_pos = {}
 
-        # Akıcı hareket durumu: [0.0, 1.0] arası alt-tick fazı
-        self.tick_phase: float = 0.0
-        # Tek adım ilerlemede önceki ve yeni oranlar arası yumuşak geçiş
-        self.step_glide_active: bool = False
-        self.step_glide_alpha: float = 1.0
-        self.prev_vehicle_screen_pos: dict[int, QPointF] = {}
-        self._last_rendered_pos: dict[int, QPointF] = {}
-
-        self._road_cache: QPixmap | None = None
-        self._local_roads_cache: QPixmap | None = None
-        self._screen_points: list[QPointF] = []
-        self._cache_build_count = 0
-        self._stations = [
-            node for node in self.nodes if node.get("tip") in ("HASTANE", "ITFAIYE", "POLIS")
-        ]
-
-    def set_theme(self, theme: str):
-        new_theme = "dark" if theme == "dark" else "light"
-        if new_theme != self.theme or self._road_cache is None:
-            self.theme = new_theme
-            self._invalidate_cache()
-            self.update()
-
-    def _invalidate_cache(self):
-        self._road_cache = None
-        self._local_roads_cache = None
-
-    def set_local_roads_visible(self, visible: bool):
-        self.show_local_roads = bool(visible)
+    def set_theme(self, theme):
+        self.theme = 'dark' if theme == 'dark' else 'light'
         self.update()
 
-    def set_station_labels_visible(self, visible: bool):
+    def set_local_roads_visible(self, visible):
+        self.show_local_roads = bool(visible)
+        self.force_all_streets = self.show_local_roads
+        self._schedule_cache_refresh(60)
+        self.update()
+
+    def set_station_labels_visible(self, visible):
         self.show_station_labels = bool(visible)
         self.update()
 
-    def set_calls_visible(self, visible: bool):
+    def set_calls_visible(self, visible):
         self.show_calls = bool(visible)
         self.update()
 
-    def _transform_base_point(self, point: QPointF) -> QPointF:
-        center = QPointF(self.width() / 2.0, self.height() / 2.0)
-        return QPointF(
-            center.x() + (point.x() - center.x()) * self._zoom + self._pan_offset.x(),
-            center.y() + (point.y() - center.y()) * self._zoom + self._pan_offset.y(),
-        )
-
-    def _screen_point(self, node_id: int) -> QPointF:
-        return self._transform_base_point(self._screen_points[node_id])
-
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        self._invalidate_cache()
-
-    def _ensure_road_cache(self):
-        if (
-            self._road_cache is not None
-            and self._local_roads_cache is not None
-            and self._road_cache.size() == self.size()
-            and len(self._screen_points) == len(self.nodes)
-        ):
-            return
-        w, h = max(1, self.width()), max(1, self.height())
-        self._screen_points = [
-            super(CachedMapWidget, self).geo_to_screen(node["lat"], node["lon"])
-            for node in self.nodes
-        ]
-        pixmap = QPixmap(w, h)
-        local_pixmap = QPixmap(w, h)
-        local_pixmap.fill(Qt.GlobalColor.transparent)
-        colors = THEMES[self.theme]
-        pixmap.fill(QColor(colors["map_bg"]))
-
-        painter = QPainter(pixmap)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        local_painter = QPainter(local_pixmap)
-        local_painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        pts = self._screen_points
-        n = len(pts)
-        road_styles = {
-            "trunk": ("#7888A5" if self.theme == "dark" else "#64748B", 1.8),
-            "primary": ("#64748B" if self.theme == "dark" else "#7C8799", 1.35),
-            "secondary": ("#46536A" if self.theme == "dark" else "#A2AAB8", 1.0),
-            "tertiary": ("#344055" if self.theme == "dark" else "#C2C8D1", 0.72),
-            "local": ("#283247" if self.theme == "dark" else "#D7DBE2", 0.48),
-        }
-        grouped_paths = {key: QPainterPath() for key in road_styles if key != "local"}
-        local_path = QPainterPath()
-        for edge in self.edges:
-            u, v = edge["u"], edge["v"]
-            if not (0 <= u < n and 0 <= v < n):
-                continue
-            highway = str(edge.get("highway", "residential")).lower()
-            if highway in {"motorway", "motorway_link", "trunk", "trunk_link"}:
-                road_class = "trunk"
-            elif highway in {"primary", "primary_link"}:
-                road_class = "primary"
-            elif highway in {"secondary", "secondary_link"}:
-                road_class = "secondary"
-            elif highway in {"tertiary", "tertiary_link"}:
-                road_class = "tertiary"
-            else:
-                road_class = "local"
-            path = local_path if road_class == "local" else grouped_paths[road_class]
-            path.moveTo(pts[u])
-            path.lineTo(pts[v])
-        for road_class in ("tertiary", "secondary", "primary", "trunk"):
-            color, width = road_styles[road_class]
-            painter.setPen(QPen(QColor(color), width, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-            painter.drawPath(grouped_paths[road_class])
-        local_color, local_width = road_styles["local"]
-        local_painter.setPen(QPen(QColor(local_color), local_width, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-        local_painter.drawPath(local_path)
-        painter.end()
-        local_painter.end()
-
-        self._road_cache = pixmap
-        self._local_roads_cache = local_pixmap
-        self._cache_build_count += 1
-
-    def snapshot_vehicle_positions(self) -> dict[int, QPointF]:
-        """Tek adım yumuşak geçişi için mevcut ekran konumlarını yakalar."""
-        self._ensure_road_cache()
+    def snapshot_vehicle_positions(self):
         return dict(self._last_rendered_pos)
 
-    def compute_vehicle_screen_point(self, vehicle: dict, station_slot: int = 0) -> QPointF:
-        """Ekibin rota poligonu üzerindeki kesintisiz (süzülen) ekran konumunu hesaplar."""
-        n = len(self._screen_points)
-        vid = int(vehicle["id"])
-        durum = vehicle.get("durum")
-        route = vehicle.get("route_nodes", [])
-        toplam = int(vehicle.get("toplam_sure", 0))
-        kalan = int(vehicle.get("kalan_sure", 0))
-
-        if durum in (YOLDA, DONUSTE) and len(route) >= 2 and toplam > 0:
-            route_pts = [self._screen_point(nid) for nid in route if 0 <= nid < n]
-            if len(route_pts) >= 2:
-                if self.step_glide_active and vid in self.prev_vehicle_screen_pos:
-                    # Tek adım modunda: bir önceki konumdan yeni tick başı oranına yumuşak kayma
-                    target_ratio = max(0.0, min(1.0, (toplam - kalan) / float(toplam)))
-                    target_pt = _interpolate_polyline(route_pts, target_ratio)
-                    start_pt = self.prev_vehicle_screen_pos[vid]
-                    a = self.step_glide_alpha
-                    return QPointF(
-                        start_pt.x() + (target_pt.x() - start_pt.x()) * a,
-                        start_pt.y() + (target_pt.y() - start_pt.y()) * a,
-                    )
-                # Canlı akış modunda: (elapsed + tick_phase) / toplam_sure ile kesintisiz ilerleme
-                ratio = ((toplam - kalan) + self.tick_phase) / float(toplam)
-                ratio = max(0.0, min(1.0, ratio))
-                return _interpolate_polyline(route_pts, ratio)
-
-        nid = int(vehicle.get("mevcut_node_id", 0))
-        base = self._screen_point(nid) if 0 <= nid < n else QPointF(0.0, 0.0)
-        if durum == MUSAIT:
-            target_pt = QPointF(base.x() + (station_slot - 1) * 14.0, base.y() + 17.0)
+    def compute_vehicle_screen_point(self, vehicle, station_slot=0):
+        vid = int(vehicle['id'])
+        route = vehicle.get('route_nodes', [])
+        total, remaining = int(vehicle.get('toplam_sure', 0)), int(vehicle.get('kalan_sure', 0))
+        if vehicle.get('durum') in (YOLDA, DONUSTE) and len(route) > 1 and total > 0:
+            pts = [self.world_to_screen(self.world_pts[i]) for i in route if 0 <= i < len(self.nodes)]
+            target = _interpolate_polyline(pts, max(0.0, min(1.0, (total - remaining + self.tick_phase) / total))) if len(pts) > 1 else QPointF()
         else:
-            dx = ((station_slot % 3) - 1) * 9.0 if station_slot > 0 else 0.0
-            dy = (station_slot // 3) * 9.0 if station_slot > 0 else 0.0
-            target_pt = QPointF(base.x() + dx, base.y() + dy)
-
+            nid = int(vehicle.get('mevcut_node_id', 0))
+            target = self.world_to_screen(self.world_pts[nid]) if 0 <= nid < len(self.nodes) else QPointF()
+            if vehicle.get('durum') == MUSAIT:
+                target += QPointF((station_slot - 1) * 14.0, 17.0)
         if self.step_glide_active and vid in self.prev_vehicle_screen_pos:
-            start_pt = self.prev_vehicle_screen_pos[vid]
-            a = self.step_glide_alpha
-            return QPointF(
-                start_pt.x() + (target_pt.x() - start_pt.x()) * a,
-                start_pt.y() + (target_pt.y() - start_pt.y()) * a,
-            )
-        return target_pt
-
-    def _visited_target_vehicle(self) -> dict | None:
-        if self.selected_vehicle_id is not None:
-            for v in self.vehicles:
-                if int(v["id"]) == self.selected_vehicle_id and v.get("visited_nodes"):
-                    return v
-        if self.last_assigned_vehicle_id is not None:
-            for v in self.vehicles:
-                if int(v["id"]) == self.last_assigned_vehicle_id and v.get("visited_nodes"):
-                    return v
-        for v in self.vehicles:
-            if v.get("durum") in (YOLDA, DONUSTE) and v.get("visited_nodes"):
-                return v
-        return None
+            start, alpha = self.prev_vehicle_screen_pos[vid], self.step_glide_alpha
+            return QPointF(start.x() + (target.x()-start.x())*alpha, start.y() + (target.y()-start.y())*alpha)
+        return target
 
     def paintEvent(self, event):
-        self._ensure_road_cache()
+        super().paintEvent(event)
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-
-        # 1. Önbellekteki statik yol ağını tek hamlede çiz
-        if self._road_cache is not None:
-            center = QPointF(self.width() / 2.0, self.height() / 2.0)
-            painter.save()
-            painter.translate(
-                center.x() * (1.0 - self._zoom) + self._pan_offset.x(),
-                center.y() * (1.0 - self._zoom) + self._pan_offset.y(),
-            )
-            painter.scale(self._zoom, self._zoom)
-            painter.drawPixmap(0, 0, self._road_cache)
-            if self._local_roads_cache is not None and (self.show_local_roads or self._zoom >= 1.8):
-                painter.drawPixmap(0, 0, self._local_roads_cache)
-            painter.restore()
-
-        colors = THEMES[self.theme]
-        call_palette = CALL_COLORS_DARK if self.theme == "dark" else CALL_COLORS_LIGHT
-        state_palette = VEHICLE_STATE_COLORS_DARK if self.theme == "dark" else VEHICLE_STATE_COLORS_LIGHT
-        n = len(self._screen_points)
-
-        # 2. Opsiyonel taranan düğümler
+        count = len(self.nodes)
         if self.show_visited:
-            vis_vehicle = self._visited_target_vehicle()
-            if vis_vehicle is not None:
-                vis_color = QColor(colors["visited"])
-                vis_color.setAlpha(75 if self.theme == "light" else 90)
+            target = next((v for v in self.vehicles if v.get('visited_nodes')), None)
+            if target:
                 painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(QBrush(vis_color))
-                for nid in vis_vehicle.get("visited_nodes", []):
-                    if 0 <= nid < n:
-                        painter.drawEllipse(self._screen_point(nid), 2.2, 2.2)
-
-        # 3. Aktif ekip rotaları (İntikal düz, Merkeze dönüş kesikli)
-        for vehicle in self.vehicles:
-            durum = vehicle.get("durum")
-            route = vehicle.get("route_nodes", [])
-            if durum not in (YOLDA, DONUSTE) or len(route) < 2:
-                continue
-            is_selected = int(vehicle["id"]) == self.selected_vehicle_id
-            route_color = QColor(colors["route_out"] if durum == YOLDA else colors["route_ret"])
-            if not is_selected and self.selected_vehicle_id is not None:
-                route_color.setAlpha(115)
-            pen_style = Qt.PenStyle.SolidLine if durum == YOLDA else Qt.PenStyle.DashLine
-            width = 3.2 if is_selected else 2.3
-            painter.setPen(QPen(route_color, width, pen_style, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
-            for a, b in zip(route, route[1:]):
-                if 0 <= a < n and 0 <= b < n:
-                    painter.drawLine(self._screen_point(a), self._screen_point(b))
-
-        # 4. Merkez rozetleri (H / İ / P)
-        station_meta = {
-            "HASTANE": ("H", "Hastane", "#16A34A" if self.theme == "light" else "#22C55E"),
-            "ITFAIYE": ("İ", "İtfaiye", "#EA580C" if self.theme == "light" else "#FB923C"),
-            "POLIS": ("P", "Polis", "#2563EB" if self.theme == "light" else "#60A5FA"),
-        }
-        badge_font = QFont(painter.font())
-        badge_font.setPointSize(8)
-        badge_font.setBold(True)
-        label_font = QFont(painter.font())
-        label_font.setPointSize(8)
-        label_font.setBold(True)
-
-        label_visible = self.show_station_labels or self._zoom >= 2.0
-        occupied_labels: list[QRectF] = []
-        for node in self._stations:
-            letter, title, hex_color = station_meta[node["tip"]]
-            pt = self._screen_point(int(node["id"]))
-            painter.setPen(QPen(QColor(colors["outline"]), 2.0))
-            painter.setBrush(QBrush(QColor(hex_color)))
-            painter.drawEllipse(pt, 10.5, 10.5)
-            painter.setFont(badge_font)
-            painter.setPen(QColor("#FFFFFF"))
-            painter.drawText(QRectF(pt.x() - 10, pt.y() - 10, 20, 20), Qt.AlignmentFlag.AlignCenter, letter)
-
-            if label_visible:
-                text_rect = QRectF(pt.x() + 13, pt.y() - 9, 60, 18)
-                if not any(text_rect.adjusted(-3, -2, 3, 2).intersects(other) for other in occupied_labels):
-                    occupied_labels.append(text_rect)
-                    painter.setFont(label_font)
-                    bg = QColor(colors["label_bg"])
-                    bg.setAlpha(225)
-                    painter.setPen(QPen(QColor(colors["border"]), 1.0))
-                    painter.setBrush(QBrush(bg))
-                    painter.drawRoundedRect(text_rect, 4, 4)
-                    painter.setPen(QColor(colors["text"]))
-                    painter.drawText(text_rect, Qt.AlignmentFlag.AlignCenter, title)
-
-        # 5. Çağrı noktaları
-        calls_by_node: dict[int, list[dict]] = {}
+                painter.setBrush(QColor(90, 170, 255, 90))
+                for i in target.get('visited_nodes', []):
+                    if 0 <= i < count: painter.drawEllipse(self.world_to_screen(self.world_pts[i]), 2, 2)
+        for v in self.vehicles:
+            if v.get('durum') not in (YOLDA, DONUSTE): continue
+            pts = [self.world_to_screen(self.world_pts[i]) for i in v.get('route_nodes', []) if 0 <= i < count]
+            painter.setPen(QPen(QColor('#2563eb' if v.get('durum') == YOLDA else '#8b5f8d'), 2.5, Qt.PenStyle.SolidLine if v.get('durum') == YOLDA else Qt.PenStyle.DashLine))
+            for a, b in zip(pts, pts[1:]): painter.drawLine(a, b)
         if self.show_calls:
-            for call in self.call_records:
-                nid = int(call["node_id"])
-                if 0 <= nid < n:
-                    calls_by_node.setdefault(nid, []).append(call)
-
-        call_clusters: dict[tuple, list[tuple[int, dict]]] = {}
-        for node_id, calls in calls_by_node.items():
-            pt = self._screen_point(node_id)
-            pinned = any(
-                int(call["id"]) == self.selected_call_id or node_id == self.last_clicked_node_id
-                for call in calls
-            )
-            cell = (round(pt.x() / 28), round(pt.y() / 28))
-            key = ("pinned", node_id) if pinned else ("cell", *cell)
-            call_clusters.setdefault(key, []).extend((node_id, call) for call in calls)
-
-        for cluster in call_clusters.values():
-            node_ids = [item[0] for item in cluster]
-            calls = [item[1] for item in cluster]
-            pt = QPointF(
-                sum(self._screen_point(node_id).x() for node_id in node_ids) / len(node_ids),
-                sum(self._screen_point(node_id).y() for node_id in node_ids) / len(node_ids),
-            )
-            rep = max(calls, key=lambda c: (float(c["puan"]), -int(c["id"])))
-            c_color = QColor(call_palette.get(int(rep["tur"]), PASTEL_ROSE))
-            is_selected = any(int(c["id"]) == self.selected_call_id for c in calls)
-            is_clicked = any(node_id == self.last_clicked_node_id for node_id in node_ids)
-
-            if is_selected or is_clicked:
-                ring_color = QColor(c_color)
-                ring_color.setAlpha(155)
-                painter.setBrush(Qt.BrushStyle.NoBrush)
-                painter.setPen(QPen(ring_color, 2.2))
-                painter.drawEllipse(pt, 10.5, 10.5)
-
-            radius = 9.0 if len(calls) > 1 else 5.5
-            painter.setPen(QPen(QColor(colors["outline"]), 1.4))
-            painter.setBrush(QBrush(c_color))
-            painter.drawEllipse(pt, radius, radius)
-            if len(calls) > 1:
-                painter.setFont(label_font)
-                painter.setPen(QColor("#FFFFFF"))
-                painter.drawText(QRectF(pt.x() - radius, pt.y() - radius, radius * 2, radius * 2), Qt.AlignmentFlag.AlignCenter, str(len(calls)))
-
-        # 6. Akıcı süzülen ekipler
-        veh_font = QFont(painter.font())
-        veh_font.setPointSize(7)
-        veh_font.setBold(True)
-        stationary_slots: dict[int, int] = {}
-
-        for vehicle in self.vehicles:
-            vid = int(vehicle["id"])
-            durum = vehicle["durum"]
-            if durum == MUSAIT and self._zoom < 1.8 and vid != self.selected_vehicle_id:
-                continue
-            slot = 0
-            if durum in (MUSAIT, MUDAHALEDE):
-                nid = int(vehicle["mevcut_node_id"])
-                slot = stationary_slots.get(nid, 0)
-                stationary_slots[nid] = slot + 1
-
-            pt = self.compute_vehicle_screen_point(vehicle, slot)
-            self._last_rendered_pos[vid] = pt
-
-            v_color = QColor(state_palette.get(durum, "#16A34A"))
-            is_selected = vid == self.selected_vehicle_id
-
-            if is_selected:
-                painter.setBrush(Qt.BrushStyle.NoBrush)
-                painter.setPen(QPen(QColor(colors["text"]), 2.0))
-                painter.drawEllipse(pt, 9.8, 9.8)
-
-            painter.setPen(QPen(QColor(colors["outline"]), 1.3))
-            painter.setBrush(QBrush(v_color))
-            painter.drawPolygon(QPolygonF([
-                QPointF(pt.x(), pt.y() - 6.0),
-                QPointF(pt.x() + 5.5, pt.y() + 4.8),
-                QPointF(pt.x() - 5.5, pt.y() + 4.8),
-            ]))
-
-            code = self.vehicle_codes.get(vid, f"EKP-{vid}")
-            if durum != MUSAIT or is_selected:
-                painter.setFont(veh_font)
-                tag_rect = QRectF(pt.x() + 7, pt.y() - 8, 42, 14)
-                tag_bg = QColor(colors["label_bg"])
-                tag_bg.setAlpha(230)
-                painter.setPen(QPen(v_color, 1.0))
-                painter.setBrush(QBrush(tag_bg))
-                painter.drawRoundedRect(tag_rect, 3, 3)
-                painter.setPen(QColor(colors["text"]))
-                painter.drawText(tag_rect, Qt.AlignmentFlag.AlignCenter, code)
+            for c in self.call_records:
+                i = int(c['node_id'])
+                if 0 <= i < count:
+                    painter.setPen(QPen(QColor('#ffffff'), 1.2))
+                    painter.setBrush(QColor({0:'#f2a7c2',1:'#f29f8f',2:'#b69df8'}.get(int(c['tur']), '#f2a7c2')))
+                    painter.drawEllipse(self.world_to_screen(self.world_pts[i]), 5.5, 5.5)
+        self._last_rendered_pos = {}
+        palette = VEHICLE_STATE_COLORS_DARK if self.theme == 'dark' else VEHICLE_STATE_COLORS_LIGHT
+        for v in self.vehicles:
+            pt = self.compute_vehicle_screen_point(v)
+            self._last_rendered_pos[int(v['id'])] = pt
+            painter.setPen(QPen(QColor('#101827'), 1.2))
+            painter.setBrush(QColor(palette.get(v.get('durum'), '#16a34a')))
+            painter.drawPolygon(QPolygonF([QPointF(pt.x(),pt.y()-6),QPointF(pt.x()+5,pt.y()+5),QPointF(pt.x()-5,pt.y()+5)]))
+        painter.end()
 
     def mousePressEvent(self, event):
         if event.button() in (Qt.MouseButton.RightButton, Qt.MouseButton.MiddleButton):
-            self._pan_start = event.position()
-            return
-        if event.button() != Qt.MouseButton.LeftButton:
-            return
-        self._ensure_road_cache()
-        click_pos = event.position()
-        cx, cy = click_pos.x(), click_pos.y()
-        best_id = -1
-        best_dist = float("inf")
-        for idx, base_pt in enumerate(self._screen_points):
-            pt = self._transform_base_point(base_pt)
-            dx = pt.x() - cx
-            dy = pt.y() - cy
-            d = dx * dx + dy * dy
-            if d < best_dist:
-                best_dist = d
-                best_id = idx
-        if best_id != -1:
-            self.last_clicked_node_id = best_id
-            self.node_selected.emit(best_id)
-
-    def mouseMoveEvent(self, event):
-        if self._pan_start is not None:
-            delta = event.position() - self._pan_start
-            self._pan_start = event.position()
-            self._pan_offset += delta
-            self.update()
-
-    def mouseReleaseEvent(self, event):
-        if event.button() in (Qt.MouseButton.RightButton, Qt.MouseButton.MiddleButton):
-            self._pan_start = None
-
-    def wheelEvent(self, event):
-        delta = event.angleDelta().y()
-        if not delta:
-            event.ignore()
-            return
-        old_zoom = self._zoom
-        new_zoom = max(1.0, min(8.0, old_zoom * (1.15 if delta > 0 else 1.0 / 1.15)))
-        if new_zoom == old_zoom:
-            event.accept()
-            return
-        cursor = event.position()
-        center = QPointF(self.width() / 2.0, self.height() / 2.0)
-        anchored = QPointF(
-            (cursor.x() - center.x() - self._pan_offset.x()) / old_zoom,
-            (cursor.y() - center.y() - self._pan_offset.y()) / old_zoom,
-        )
-        self._zoom = new_zoom
-        self._pan_offset = QPointF(
-            cursor.x() - center.x() - anchored.x() * new_zoom,
-            cursor.y() - center.y() - anchored.y() * new_zoom,
-        )
-        self.update()
-        event.accept()
+            super().mousePressEvent(event)
+        elif event.button() == Qt.MouseButton.LeftButton:
+            node_id = self._find_nearest_node(event.position())
+            if node_id >= 0:
+                self.last_clicked_node_id = node_id
+                self.node_selected.emit(node_id)
+                self.update()
 
 
 class ScrollableFigureCanvas(FigureCanvasQTAgg):

@@ -36,7 +36,7 @@ python python_app/build_engine.py
 python python_app/control_panel.py
 ```
 
-Windows'ta `baslat.bat` büyük harita uygulamasını, `baslat_komuta_merkezi.bat` ise C algoritmalarını içeren tam komuta merkezini açar. Harita verisi `data/ankara_merkez.json.gz` dosyasından yüklenir.
+Windows'ta `baslat.bat` veya `baslat_komuta_merkezi.bat`, büyük Ankara haritasını ve algoritma panelini aynı pencerede açar. Yalnız haritayı çalıştırmak için `python python_app/map_viewer.py` kullanılır. Harita verisi `data/ankara_merkez.json.gz` dosyasından yüklenir.
 
 ## Test ve benchmark
 
