@@ -14,6 +14,14 @@ from typing import Mapping
 
 EARTH_RADIUS_M = 6_371_000.0
 
+AB_MODES = {
+    "Atama": (("merge", "greedy", "astar"), ("merge", "knapsack", "astar"), "Greedy", "Knapsack"),
+    "Rota": (("merge", "knapsack", "dijkstra"), ("merge", "knapsack", "astar"), "Dijkstra", "A*"),
+    "Sıralama": (("heap", "knapsack", "astar"), ("merge", "knapsack", "astar"), "Heap", "Merge"),
+    "Tüm grup": (("heap", "greedy", "dijkstra"), ("merge", "knapsack", "astar"), "Grup A", "Grup B"),
+}
+
+
 SCENARIO_CATALOG: dict[str, dict] = {
     "deprem_merkez": {
         "key": "deprem_merkez",
@@ -159,7 +167,9 @@ def build_scenario_plan(
             prio = 5
         elif idx % 5 == 2:
             prio = 1
-        calls_plan.append({"node_id": nid, "tur": tur, "oncelik": prio})
+        # Sabit örnek dağılımı, aynı tohumla iki yöntem de aynı talebi alır.
+        demand = 3 if tur == 1 and prio == 5 else 2 if prio >= 4 and idx % 2 == 0 else 1
+        calls_plan.append({"node_id": nid, "tur": tur, "oncelik": prio, "ekip_ihtiyaci": demand})
 
     # Merkez üssü çevresindeki ana yolları kapatma / yoğunlaştırma adayları
     tier_rank = {"trunk": 4, "primary": 3, "secondary": 2, "tertiary": 1, "residential": 0}
@@ -257,7 +267,7 @@ def apply_scenario_to_engine(engine, scenario_key: str, seed: int = 2026) -> dic
         affected.extend(((u, v), (v, u)))
 
     rerouted = engine.reroute_affected_vehicles(affected) if affected else []
-    added_calls = [engine.add_call(c["node_id"], c["tur"], c["oncelik"]) for c in plan["calls"]]
+    added_calls = [engine.add_call(**c) for c in plan["calls"]]
     engine._prioritize()
     return {
         "scenario": plan["spec"],
@@ -291,7 +301,7 @@ def run_crisis_ab_comparison(
     wave2_plan = build_scenario_plan(nodes, edges, scenario_key, seed=seed + 77)
 
     csr = shared_csr if shared_csr is not None else (
-        CSRGraph(nodes, edges, weight_mode="time_min", undirected=True) if edges else None
+        CSRGraph(nodes, edges, weight_mode="time_min", undirected=not any("oneway" in e for e in edges)) if edges else None
     )
 
     results: list[dict] = []
@@ -316,13 +326,13 @@ def run_crisis_ab_comparison(
             for u, v, mult in main_plan["congested_edges"]:
                 eng.set_road_state(u, v, mult, bidirectional=True, reroute_active=False)
             for c in main_plan["calls"]:
-                eng.add_call(c["node_id"], c["tur"], c["oncelik"])
+                eng.add_call(**c)
 
             for t in range(1, max_ticks + 1):
                 if t in (12, 24):
                     offset = 0 if t == 12 else 12
                     for c in wave2_plan["calls"][offset : offset + 12]:
-                        eng.add_call(c["node_id"], c["tur"], c["oncelik"])
+                        eng.add_call(**c)
                     if t == 12:
                         for u, v in wave2_plan["closed_edges"][:3]:
                             eng.set_road_state(u, v, 0.0, bidirectional=True, reroute_active=True)
@@ -356,12 +366,15 @@ def run_crisis_ab_comparison(
                     "tamamlanan": st["tamamlanan"],
                     "atanan": st["atanan"],
                     "bekleyen": st["bekleyen"],
+                    "kritik_bekleyen": sum(c["oncelik"] == 5 for c in eng.pending),
+                    "varan": st["varan"],
                     "kurtarilan_saf_puan": pure_assigned_score,
                     "tamamlanan_saf_puan": pure_completed_score,
                     "toplam_atanan_puan": st["toplam_atanan_puan"],
                     "ortalama_bekleme_dk": st["ortalama_bekleme_dk"],
                     "ortalama_varis_dk": st["ortalama_varis_dk"],
                     "toplam_taranan_dugum": st["toplam_taranan_dugum"],
+                    "route_metrics": st["route_metrics"],
                     "ortalama_taranan_dugum": st["ortalama_taranan_dugum"],
                     "toplam_dispatch_ms": st["toplam_dispatch_ms"],
                     "toplam_rota_ms": st["toplam_rota_ms"],

@@ -2,7 +2,7 @@
 
 Ankara Merkez yol ağı üzerinde çalışan; performans kritik algoritmaların **C**, görselleştirme ve simülasyon arayüzünün **Python (PyQt6)** ile geliştirildiği acil durum yönetim simülatörü.
 
-## Hedeflenen sistem mimarisi
+## Sistem mimarisi
 
 - **C çekirdeği (`c_core/`):** Algoritmalar harici kütüphane kullanmadan C ile uygulanır ve paylaşımlı motor kitaplığı olarak derlenir.
 - **Python katmanı (`python_app/`):** PyQt6 masaüstü arayüzü, harita ve simülasyon akışı; `ctypes` ile C motoru bağlantısı ve `matplotlib` benchmark grafikleri.
@@ -35,16 +35,54 @@ python python_app/build_engine.py
 python python_app/control_panel.py
 ```
 
-Windows'ta `baslat.bat` betiği de doğrudan C algoritmalarını ve tam Merkez Ankara haritasını içeren komuta merkezini (`python_app/control_panel.py`) açar. Varsayılan harita verisi `data/ankara_merkez.json.gz` dosyasından yüklenir.
+Windows'ta `baslat.bat`, C kaynakları değiştiğinde motoru yeniden derler ve C algoritmalarını ve tam Merkez Ankara haritasını içeren komuta merkezini (`python_app/control_panel.py`) açar. Varsayılan harita verisi `data/ankara_merkez.json.gz` dosyasından yüklenir.
 
 ## Test ve benchmark
 
 ```bash
-# Sıralama doğruluk testleri
+# Tüm doğruluk testleri
 python -m unittest discover -s tests -v
 
-# Benchmark sonuçları ve grafikler
+# C motorunu derle ve tüm deneyleri sırayla çalıştır
+python benchmarks/run_all.py
+
+# Tek tek çalıştırmak için
 python benchmarks/sort_benchmark.py
+
+# Diğer algoritma çiftleri
+python benchmarks/search_benchmark.py
+python benchmarks/pathfinding_benchmark.py
+python benchmarks/dispatch_benchmark.py
+python benchmarks/crisis_benchmark.py
 ```
 
-Benchmark betiği 100, 1.000, 5.000, 10.000 ve 50.000 kayıt üzerinde iki sıralama yöntemini beşer kez karşılaştırır. Sonuçlar `benchmarks/out/` dizinine yazılır. Bellek ölçümü Python köprüsü için `tracemalloc`, C algoritmasının ek alanı için teorik yardımcı bellek hesabı kullanır.
+İsteğe bağlı yük kontrolü için `python benchmarks/ui_load.py` komutunu çalıştırın. Görünmeyen pencerede ölçülen kare hızı, ekrandaki yenileme hızından bağımsız çizim kapasitesidir. İşlemci süresi dört adım ve 15 harita çizimini kapsar.
+
+Benchmark sonuçları `benchmarks/results/` dizininde tutulur; betiklerin tekrar sayısı ve veri boyutları algoritmaya göre değişir. Kaynak atama modelinin varsayımları ve sınırları için [`docs/dispatch_model.md`](docs/dispatch_model.md) dosyasına bakın.
+
+
+## Algoritmalar ve deneyler
+
+Çağrı kimliği araması için C çekirdeği doğrusal ve ikili aramayı karşılaştırır. İkili aramanın sıralama maliyeti ayrıca ölçülür. Kriz ekranında Atama, Rota veya Sıralama seçilince yalnız o yöntem değişir. Tüm grup seçeneği üç yöntemi birlikte değiştirir.
+
+- [Karmaşıklık, deney koşulları ve sonuçlar](docs/analiz.md)
+- [Ekip seçimi ve yol kısıtları](docs/dispatch_model.md)
+- [Ölçüm ortamı ve dosya özetleri](benchmarks/results/environment.json)
+
+## Simülasyonu kullanma
+
+- Yoğun operasyonlarda bekleyen çağrılar 100 kayıtlık sayfalara ayrılır. Arama bütün sayfalarda çalışır. Seçilen çağrı atandığında ve tamamlandığında ilgili sekmeye geçilir. Kritik filtre, gizlediği aktif ve bekleyen çağrı sayısını gösterir.
+- 100'den fazla çağrı bekliyorsa hesaplama arka planda yapılır. Adım tamamlanana kadar yeni olay girişi kapalıdır. Haritayı sürükleyebilir ve yakınlaştırabilirsiniz.
+- **Geçmiş** tamamlanan çağrıları listeler. Numara araması kaydın bulunduğu sekmeyi açar. Kritik filtresi kaydı gizliyorsa kaldırılır.
+- **Katmanlar → Graf görünümü** açıkken kavşağın üzerine gelerek yönleri ve geçiş sürelerini inceleyin. **Seçili ekibi takip et** ekibi görünür tutar. Elle sürüklemek takibi kapatır.
+- **Sonuç → Algoritma ölçümleri** sıralama, ekip seçimi, toplu Dijkstra, aday, görev ve yeniden rota hesaplarını kullanılan yönteme göre ayırır. Yöntem değişikliği geçmiş ölçümleri değiştirmez. Önbellekten gelen yanıtlar yeni tarama sayılmaz.
+- **Karar adımları** sekiz veya daha az bekleyen çağrıyla başlayan turlarda, ekip uygunluğunu dikkate alan en iyi seçimle karşılaştırma yapar. Önce kritik çağrı sayısı, ardından puan değerlendirilir.
+- Haritadan çağrı açmadan önce türü, önceliği ve gereken ekip sayısını seçin. **Yalnız kritik** ile önceliği 5 olan çağrıları süzebilirsiniz.
+- **+1 Dk** ile atama yapıldıktan sonra **Karar adımları** son turdaki sıralamayı, ilk seçimi ve ekip eşleştirmesini gösterir. Açıldığında simülasyon duraklar.
+- **Katmanlar → Graf görünümü** kavşakları ve yol bağlantılarını gösterir. **Yalnız seçili ekip rotası** için hareket eden bir ekip seçin.
+- Senaryo seçimi saati, çağrıları ve ekipleri sıfırlar. **Yolları aç ve sürdür** mevcut operasyonu koruyarak yol kısıtlarını kaldırır. Kalıcı bağlantı sorunu olan çağrılar beklemede kalır. Bekleyen satırın üzerine gelince gerekçeyi görebilirsiniz.
+- **Katmanlar → A* ve Dijkstra rotalarını karşılaştır** seçili hareketli ekibin güzergâhını iki yöntemle hesaplar. Mavi çizgi Dijkstra’yı, turuncu kesikli çizgi A*’ı gösterir. Sol altta yol süresi ve taranan kavşak sayısı yer alır.
+- Haritanın **Katmanlar** menüsünde **Rota taramasını canlandır** seçeneği C motorunun ziyaret sırasını oynatır. Bir ekip seçilmezse son atanan hareketli ekip gösterilir.
+- **Sonuç** sekmesi tamamlanma oranı, bekleme ve varış sürelerini gösterir. Tüm ekipler dönüp kuyruk boşaldığında simülasyon durur. Ulaşılamayan çağrı varsa yolun açılmasını bekler.
+- **Tekrar oynat** mevcut akışın çağrılarını, afetlerini ve yol değişikliklerini aynı sanal dakikalarda seçili algoritmalarla yeniden uygular. Kaydın son dakikasında durur. Tekrar sırasında yeni olay eklemek sonraki kayıtların yerini alır. Sıfırla kaydı temizler.
+- **Analiz → Grafiği kaydet** gösterilen grafiği PNG olarak kaydeder.

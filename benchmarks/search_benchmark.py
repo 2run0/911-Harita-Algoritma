@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import csv
-import random
+import ctypes
 import sys
 from pathlib import Path
 
@@ -17,7 +17,10 @@ OUT = ROOT / "benchmarks" / "results"
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from python_app.experiment_inputs import search_repeats as repeats_for, veri_uret
+from python_app.experiment_inputs import measure, BATCHES
 from python_app.c_bridge import (
+    Call,
     BINARY_SEARCH,
     LINEAR_SEARCH,
     SORT_AND_BINARY_SEARCH,
@@ -38,37 +41,6 @@ PASTEL_PLUM = "#8B5F8D"      # Mürdüm / Leylak
 GRID_COLOR = "#EDE7F0"
 TEXT_COLOR = "#3D2C3E"
 SPINE_COLOR = "#DDD3E4"
-
-
-def repeats_for(n: int) -> int:
-    if n <= 1_000:
-        return 80
-    if n <= 10_000:
-        return 25
-    return 8
-
-
-def veri_uret(n: int, q_count: int, seed: int) -> tuple[list[dict], list[int]]:
-    rng = random.Random(seed)
-    ids = [i * 2 + 1 for i in range(n)]
-    rng.shuffle(ids)
-    calls = [
-        {
-            "id": cid,
-            "node_id": i % 42_325,
-            "tur": i % 3,
-            "oncelik": (i % 5) + 1,
-            "gelis_tick": i % 600,
-            "puan": float(100 * ((i % 5) + 1)),
-        }
-        for i, cid in enumerate(ids)
-    ]
-    # %85 mevcut çağrı ID'si, %15 mevcut olmayan çift ID
-    queries = [
-        (ids[rng.randrange(n)] if rng.random() < 0.85 else rng.randrange(n) * 2)
-        for _ in range(q_count)
-    ]
-    return calls, queries
 
 
 def _style_axis(ax) -> None:
@@ -132,9 +104,9 @@ def main() -> int:
     for n in BOYUTLAR:
         calls, queries = veri_uret(n, SORGU_SAYISI, TOHUM + n)
         reps = repeats_for(n)
-        lin_ms, lin_steps = bench_search(LINEAR_SEARCH, calls, queries, repeats=reps)
-        bin_ms, bin_steps = bench_search(BINARY_SEARCH, calls, queries, repeats=reps)
-        amort_ms, _ = bench_search(SORT_AND_BINARY_SEARCH, calls, queries, repeats=max(3, reps // 2))
+        lin_ms, lin_ms_sd, lin_steps = measure(bench_search, LINEAR_SEARCH, calls, queries, repeats=reps)
+        bin_ms, bin_ms_sd, bin_steps = measure(bench_search, BINARY_SEARCH, calls, queries, repeats=reps)
+        amort_ms, amort_ms_sd, _ = measure(bench_search, SORT_AND_BINARY_SEARCH, calls, queries, repeats=reps)
         speedup = lin_ms / max(bin_ms, 1e-6)
 
         rows.append(
@@ -142,6 +114,12 @@ def main() -> int:
                 "n": n,
                 "sorgu_sayisi": SORGU_SAYISI,
                 "tekrar": reps,
+                "paket": BATCHES,
+                "lin_ms_sd": f"{lin_ms_sd:.6f}",
+                "bin_ms_sd": f"{bin_ms_sd:.6f}",
+                "amort_ms_sd": f"{amort_ms_sd:.6f}",
+                "arama_ek_dizi_bayt": 0,
+                "sirala_ara_kopya_bayt": n * ctypes.sizeof(Call),
                 "linear_ms": f"{lin_ms:.6f}",
                 "binary_ms": f"{bin_ms:.6f}",
                 "sort_plus_binary_ms": f"{amort_ms:.6f}",

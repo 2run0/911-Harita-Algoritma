@@ -1,0 +1,36 @@
+{
+  "started": "2026-12-22T20:43:18.839757+03:00",
+  "os": "Windows-11-10.0.26300-SP0",
+  "cpu": "Intel64 Family 6 Model 158 Stepping 10, GenuineIntel",
+  "python": "3.12.6",
+  "compiler": "gcc (MinGW-W64 x86_64-ucrt-posix-seh, built by Brecht Sanders, r3) 16.2.0",
+  "sha256": {
+    "c_core/dispatch.c": "0d2d1c38ce405ef23304511ba406b536a7b4e2ad54865374cd3dad200df96d5b",
+    "c_core/engine.h": "27584cbb3c7178a72065bfd7c05cda3c60f8d3a1c2cdc6a670f63475573ed9a2",
+    "c_core/pathfinding.c": "95017bad8a46327e930041b215451e13dd5c0c3f90407bc6b71c36850e10b723",
+    "c_core/searching.c": "38892fa4f3c1b7f683f5721556f91e9bfe965174d2962ea3767438e970053eba",
+    "c_core/sorting.c": "05823bfaf0abe38066b300161258c6045b392c980cc34d948cbab1421e0af77a",
+    "benchmarks/crisis_benchmark.py": "bbc5faa4545ad0679295967d2fc4fdad7894823861bfa42890031ab918fa7e43",
+    "benchmarks/dispatch_benchmark.py": "2547b5f5798b3e95b35c38e4d09203df474e9d68d08af57ec9c8a6f8a8ee5c17",
+    "benchmarks/pathfinding_benchmark.py": "47a74d7c79ded80065bee28d3faa19d8b1420765e4bbb0f2cb25be44ed5dd0da",
+    "benchmarks/run_all.py": "2a780342e05b21031a18077e3771089ccc9e1f9b40c617ecbff601b6fb79bd07",
+    "benchmarks/search_benchmark.py": "d9563cbfc525cae1d4d325e05b14745e79dbb4e3358697f4d3c952295fe99e3a",
+    "benchmarks/sort_benchmark.py": "1ef467d2f821bc6ae74dcc684985e339cf4109d3051bfdbd3a7c320fa803b3e8",
+    "benchmarks/ui_load.py": "6f028a40e4103a682c6207d8bc464b615e5f233f9b0419b5b13b308b4c1a22ff",
+    "python_app/experiment_inputs.py": "c128b84aed4ab9150cde69e0e708c5a5a618783bd3f9b63604262e9976dc24f1",
+    "python_app/simulation.py": "f4150594f0c225eb46216a712a3d62719af7acb8024bb0fc13840244e432d3bc",
+    "python_app/scenarios.py": "ed96cccb558147737738da2aa9671000069dd26b51dcbdc7a2e4ca15adb24688",
+    "python_app/c_bridge.py": "e8f443b4d23f937e0329b8bc9b32e47c849a23f0b04190fc3a31e33a2f0cb542",
+    "data/ankara_merkez.json.gz": "9462b81dd19b79fafebf754e4933a11fc6881549365cc6f19ac5653966be8ae2",
+    "data/ankara_yenimahalle.json": "657e080e23c846bc0d113407723f15b86689d946ae484ce10c2eb9790cde83a5",
+    "python_app/build_engine.py": "c8cb0ceab7e4e50570cade50ce00376f1e0a1b167d754cab685ba1c4c205588b",
+    "sort_results.csv": "f399e352d971ec2d5fac118c8bdc5579793bfb40c81a0197a6f45f6e103d4f8c",
+    "search_results.csv": "d32bfdb91077dbf040d2a85c500da2fc0de1391bd6851407f20acee8f794854b",
+    "pathfinding_results.csv": "bb995c89cb118cb80dc3406419737cae4ef801f7326383744e7a2eb552ee3a24",
+    "dispatch_results.csv": "6fe2500ca30321925c5cbff5061b27c57bcd34bfef840051201a3fe7d419bd6f",
+    "crisis_results.csv": "88a932930dd8d1feacd6d2574950d42601427d82b896474c312b0bac6a0b8348"
+  },
+  "before_trimming_trailing_blank_lines": {
+    "python_app/experiment_inputs.py": "546df2a6fd87a21200023adcbf9d8211d875b37e5e1d5757ae81533fa36adc48"
+  }
+}

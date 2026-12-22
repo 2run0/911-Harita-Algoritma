@@ -54,34 +54,9 @@ Max-heap çıkarımı artan sırayı üretir; son bir yerinde ters çevirme azal
 
 Merge Sort için ek bellek, `n` adet `Call` tamponu ve O(log n) özyineleme yığınından oluşur. Heap Sort'un C çekirdeği yerinde çalışır. Python köprüsünün `ctypes` girdi/çıktı dönüşümü ise her iki yöntemde de Python tarafında O(n) bellek kullanabilir; bu katman C algoritmasının kuramsal ek alanından ayrıdır.
 
-## Deney koşulları ve ölçüm yöntemi
+## Deney koşulları ve sonuçlar
 
-- CPU: Intel64 Family 6 Model 158 Stepping 10, GenuineIntel
-- İşletim sistemi: Windows 11 (10.0.26300)
-- Python: 3.12.6; derleyici: MinGW-w64 GCC 16.2.0
-- Derleme: `-O2 -Wall -Wextra -std=c11 -shared`
-- Sabit tohum: 42; boyutlar: 100, 1.000, 5.000, 10.000 ve 50.000; her algoritma/boyut için 5 tekrar
-- C süreleri `bench_sort` ile ölçülür. Girdi kopyalama ölçülen aralığın dışında kalır.
-- Bellek sütunu, köprü/sıralama çağrısı sırasında Python `tracemalloc` tepe değeri ile algoritmanın teorik C yardımcı alanını toplar. C Merge Sort alanı `n × sizeof(Call)`, C Heap Sort alanı 0 byte olarak hesaplanmıştır.
-- Kararlılık ihlali, eşit puan grubunda çıktıdaki komşu iki kaydın girişteki göreli sırasının tersine dönme sayısıdır.
-
-Ham tekrarlar `../benchmarks/out/sort_results.csv`, makine/derleyici bilgisi `../benchmarks/out/env.txt` dosyasındadır.
-
-## Sonuçlar
-
-| İhbar sayısı | Merge Sort ort. (ms) | Heap Sort ort. (ms) | Merge ek bellek ort. (byte) | Heap ek bellek ort. (byte) | Merge ihlal | Heap ihlal |
-|---:|---:|---:|---:|---:|---:|---:|
-| 100 | 0.005780 | 0.005120 | 52.267 | 46.530 | 0 | 6 |
-| 1.000 | 0.065600 | 0.050100 | 578.981 | 546.285 | 0 | 142 |
-| 5.000 | 0.475120 | 0.469040 | 2.924.239 | 2.763.666 | 0 | 1.787 |
-| 10.000 | 1.380020 | 0.823940 | 5.868.647 | 5.548.074 | 0 | 3.827 |
-| 50.000 | 6.225540 | 7.395520 | 30.322.967 | 28.722.394 | 0 | 20.043 |
-
-Bu beş tekrarın ortalamasında iki algoritma da 50.000 kayıt eşiğinde 100 ms’nin altında kaldı. Heap Sort 100–10.000 kayıt aralığında daha hızlı; bu çalıştırmada 50.000 kayıtta Merge Sort daha hızlı ölçüldü. Süreler her çalıştırmada donanım yükü ve zamanlama nedeniyle değişebilir; arayüzdeki değerler de canlı ölçümdür. Bellek sütunu Python köprüsü payını da içerdiğinden Heap Sort için sıfır çıkmaz; C algoritmasının kendi ek alanı kuramsal olarak sıfırdır. Sabit tohumdaki eşit puan kümelerinde Merge Sort hiçbir sıra ihlali üretmezken Heap Sort ihlal sayısı kayıt sayısıyla büyümüştür. Arayüz benchmark'ı aynı beş tekrar yöntemini kullanır.
-
-![112 ihbarlarında sıralama süresi](../benchmarks/out/sort_time.png)
-
-![112 ihbarlarında ek bellek](../benchmarks/out/sort_memory.png)
+[Güncel analiz](analiz.md) deney ortamını, her boyutun tekrar sayısını ve sonuçların yorumunu içerir. [Ölçümler](../benchmarks/results/sort_results.csv) ve [süre ile bellek grafiği](../benchmarks/results/sort_benchmark.png) aynı deneyden üretilir.
 
 ## Varsayılan algoritma seçimi
 

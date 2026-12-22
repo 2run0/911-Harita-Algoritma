@@ -9,12 +9,11 @@
   - Ferah, İç İçe Çerçevesiz 3 Sekmeli Sağ Panel (%32):
       1) Operasyon (Hızlı çağrı, C11 Linear vs Binary #ID Arama, Aktif/Bekleyen geçişi, katlanabilir kayıtlar)
       2) Ekipler & Algoritma (C11 algoritma seçimi + birim filtreli 69 ekip listesi)
-      3) Analiz & A/B Kriz (Kriz A/B Kıyaslama Karnesi + 4'lü C11 Feminen Pastel Benchmark Grafikleri)
+      3) Analiz (Kriz karşılaştırması Karnesi + 4'lü C11 Feminen Pastel Benchmark Grafikleri)
 """
 
 from __future__ import annotations
 
-import bisect
 import ctypes
 import math
 import random
@@ -33,11 +32,17 @@ from PyQt6.QtGui import (
     QPainterPath,
     QPen,
     QPolygonF,
+    QPixmap,
     QRadialGradient,
 )
 from PyQt6.QtWidgets import (
     QApplication,
     QComboBox,
+    QFileDialog,
+    QDialog,
+    QMessageBox,
+    QBoxLayout,
+    QGridLayout,
     QFormLayout,
     QFrame,
     QHBoxLayout,
@@ -49,6 +54,7 @@ from PyQt6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSpinBox,
     QSplitter,
     QStackedWidget,
@@ -69,12 +75,15 @@ if str(ROOT) not in sys.path:
 from python_app.c_bridge import (
     ASTAR,
     BINARY_SEARCH,
+    SORT_AND_BINARY_SEARCH,
     CSRGraph,
     Call,
     DIJKSTRA,
     GREEDY,
     KNAPSACK_DP,
     LINEAR_SEARCH,
+    astar_csr,
+    dijkstra_csr,
     bench_dispatch,
     bench_pathfinding,
     bench_search,
@@ -86,16 +95,15 @@ from python_app.c_bridge import (
     load_engine,
     merge_sort,
 )
+from python_app import experiment_inputs as experiments
 from python_app.map_viewer import MapWidget, load_map_json
-from python_app.scenarios import SCENARIO_CATALOG, apply_scenario_to_engine, run_crisis_ab_comparison
-from python_app.simulation import DONUSTE, MUDAHALEDE, MUSAIT, YOLDA, SimulationEngine
+from python_app.scenarios import AB_MODES, SCENARIO_CATALOG, apply_scenario_to_engine, run_crisis_ab_comparison
+from python_app.simulation import progress_ratio, route_position, DONUSTE, MUDAHALEDE, MUSAIT, YOLDA, SLA_THRESHOLD_MIN, SimulationEngine
 
 BOYUTLAR_BENCHMARK = [100, 1_000, 5_000, 10_000, 50_000]
 BOYUTLAR_DISPATCH = [20, 50, 100, 250, 500, 1_000]
-BENCHMARK_REPEATS = 5
 DEFAULT_SEED = 42
 MAX_CALL_COUNT = 50_000
-SLA_THRESHOLD_MIN = 15
 ANIM_INTERVAL_MS = 33  # ~30 FPS akıcı ekip hareketi
 STEP_GLIDE_MS = 360    # Tek adım ilerlemede yumuşak geçiş süresi
 DEFAULT_MAP_PATH = ROOT / "data" / "ankara_merkez.json.gz"
@@ -150,7 +158,7 @@ THEMES = {
         "alternate": "#FAF8FC",
         "grid": "#EDE7F0",
         "text": "#362738",
-        "muted": "#7A6A7E",
+        "muted": "#66576E",
         "border": "#E2DBE8",
         "selection": "#F2E8F8",
         "accent": "#9B7EDE",
@@ -180,7 +188,7 @@ THEMES = {
         "alternate": "#1B2030",
         "grid": "#2D334A",
         "text": "#EFEAF5",
-        "muted": "#A098AE",
+        "muted": "#C0B9CE",
         "border": "#313850",
         "selection": "#352C4F",
         "accent": "#9B7EDE",
@@ -290,6 +298,22 @@ class StatPill(QFrame):
         self.value_label.setText(value)
 
 
+class TickWorker(QThread):
+    """Yoğun turda motoru tek iş parçacığında ilerletir. Qt nesnelerine dokunmaz."""
+
+    def __init__(self, engine, parent):
+        super().__init__(parent)
+        self.engine = engine
+        self.events = []
+        self.error = None
+
+    def run(self):
+        try:
+            self.events = self.engine.tick()
+        except Exception as exc:
+            self.error = exc
+
+
 class BenchmarkWorker(QThread):
     """4 C11 algoritma çiftinden seçileni arka planda ölçer (Sıralama, Rota, Atama, Arama)."""
 
@@ -320,7 +344,6 @@ class BenchmarkWorker(QThread):
             self.failed.emit(str(exc))
 
     def _run_sort_suite(self) -> dict:
-        node_count = max(1, len(self.map_data.get("nodes", [])))
         durations = [[], []]
         memory = [[], []]
         call_bytes = ctypes.sizeof(Call)
@@ -328,31 +351,19 @@ class BenchmarkWorker(QThread):
         total = len(BOYUTLAR_BENCHMARK) * 2
         done = 0
         for n in BOYUTLAR_BENCHMARK:
-            rng = random.Random(DEFAULT_SEED)
-            source = [
-                {
-                    "id": i,
-                    "node_id": rng.randrange(node_count),
-                    "tur": rng.randrange(3),
-                    "oncelik": rng.randrange(1, 6),
-                    "gelis_tick": rng.randrange(1_000),
-                    "puan": float(rng.randrange(1_000)),
-                }
-                for i in range(n)
-            ]
+            source = experiments.ihbar_uret(n)
             for algo, sorter in algorithms:
-                py_peaks = []
-                for _ in range(BENCHMARK_REPEATS):
-                    tracemalloc.start()
+                tracemalloc.start()
+                try:
                     ordered = sorter(source)
                     _, peak = tracemalloc.get_traced_memory()
-                    tracemalloc.stop()
-                    py_peaks.append(peak)
                     del ordered
-                c_runs = [bench_sort(algo, source, repeats=1) for _ in range(BENCHMARK_REPEATS)]
-                durations[algo].append(sum(c_runs) / BENCHMARK_REPEATS)
+                finally:
+                    tracemalloc.stop()
+                elapsed, _ = experiments.measure(bench_sort, algo, source, repeats=experiments.sort_repeats(n))
+                durations[algo].append(elapsed)
                 c_extra = n * call_bytes if algo == 0 else 0
-                memory[algo].append((sum(py_peaks) / BENCHMARK_REPEATS + c_extra) / (1024.0 * 1024.0))
+                memory[algo].append((peak + c_extra) / (1024.0 * 1024.0))
                 done += 1
                 self.progress.emit(int(done * 100 / total))
         return {
@@ -373,21 +384,23 @@ class BenchmarkWorker(QThread):
     def _run_route_suite(self) -> dict:
         nodes = self.map_data["nodes"]
         edges = self.map_data["edges"]
-        graph = CSRGraph(nodes, edges, weight_mode="distance_m", undirected=True)
+        graph = CSRGraph(nodes, edges, weight_mode="distance_m", undirected=not any("oneway" in e for e in edges))
         rng = random.Random(317)
         n = graph.n
-        pairs = []
-        while len(pairs) < 6:
-            u, v = rng.randrange(n), rng.randrange(n)
-            if u != v:
+        pairs = [(4056, 25233)] if n > 25233 else []
+        for _ in range(10):
+            u, v = rng.sample(range(n), 2)
+            if dijkstra_csr(graph, u, v)[0] >= 0:
                 pairs.append((u, v))
+        if not pairs:
+            raise ValueError("Ulaşılabilir rota bulunamadı.")
         labels = []
         d_ms_list, a_ms_list = [], []
         d_vis_list, a_vis_list = [], []
         for idx, (u, v) in enumerate(pairs, start=1):
-            d_ms, _, d_vis = bench_pathfinding(DIJKSTRA, graph, u, v, repeats=3)
-            a_ms, _, a_vis = bench_pathfinding(ASTAR, graph, u, v, repeats=3)
-            labels.append(f"Rota-{idx}")
+            d_ms, _, _, d_vis = experiments.measure(bench_pathfinding, DIJKSTRA, graph, u, v, repeats=10)
+            a_ms, _, _, a_vis = experiments.measure(bench_pathfinding, ASTAR, graph, u, v, repeats=10)
+            labels.append(str(idx))
             d_ms_list.append(d_ms)
             a_ms_list.append(a_ms)
             d_vis_list.append(d_vis)
@@ -415,26 +428,13 @@ class BenchmarkWorker(QThread):
         g_ms_list, d_ms_list = [], []
         gaps = []
         for idx, n in enumerate(BOYUTLAR_DISPATCH, start=1):
-            rng = random.Random(2026 + n)
-            blocks = max(2, min(20, n // 5))
-            cap = blocks * 100
-            calls, costs = [], []
-            for i in range(n):
-                if i < blocks:
-                    cost, score = 51, float(51 * 10 + 18)
-                elif i < blocks * 3:
-                    cost, score = 50, float(50 * 10 + 10)
-                else:
-                    cost = rng.randint(52, 75)
-                    score = float(cost * 8 + rng.randint(0, 15))
-                calls.append({"id": i, "node_id": i, "tur": i % 3, "oncelik": (i % 5) + 1, "gelis_tick": 0, "puan": score})
-                costs.append(cost)
-            reps = 15 if n <= 250 else 6
+            calls, costs, cap = experiments.generate_greedy_trap_scenario(n, 2026 + n)
+            reps = experiments.dispatch_repeats(n)
             g_val, _ = greedy_assign(calls, costs, cap)
             d_val, _ = knapsack_assign(calls, costs, cap)
             gap = ((d_val - g_val) / d_val * 100.0) if d_val > 0 else 0.0
-            g_ms_list.append(bench_dispatch(GREEDY, calls, costs, cap, repeats=reps))
-            d_ms_list.append(bench_dispatch(KNAPSACK_DP, calls, costs, cap, repeats=reps))
+            g_ms_list.append(experiments.measure(bench_dispatch, GREEDY, calls, costs, cap, repeats=reps)[0])
+            d_ms_list.append(experiments.measure(bench_dispatch, KNAPSACK_DP, calls, costs, cap, repeats=reps)[0])
             gaps.append(gap)
             self.progress.emit(int(idx * 100 / len(BOYUTLAR_DISPATCH)))
         return {
@@ -454,36 +454,33 @@ class BenchmarkWorker(QThread):
     def _run_search_suite(self) -> dict:
         lin_ms_list, bin_ms_list = [], []
         lin_steps_list, bin_steps_list = [], []
-        q_count = 200
+        full_ms = []
+        q_count = experiments.QUERY_COUNT
         for idx, n in enumerate(BOYUTLAR_BENCHMARK, start=1):
-            rng = random.Random(DEFAULT_SEED + n)
-            calls = [
-                {"id": i * 3 + 1, "node_id": i % 1000, "tur": i % 3, "oncelik": (i % 5) + 1, "gelis_tick": 0, "puan": 100.0}
-                for i in range(n)
-            ]
-            rng.shuffle(calls)
-            queries = [rng.randrange(n) * 3 + 1 for _ in range(q_count)]
-            reps = 15 if n <= 5_000 else 5
-            l_ms, l_st = bench_search(LINEAR_SEARCH, calls, queries, repeats=reps)
-            b_ms, b_st = bench_search(BINARY_SEARCH, calls, queries, repeats=reps)
+            calls, queries = experiments.veri_uret(n, q_count, 2026 + n)
+            reps = experiments.search_repeats(n)
+            l_ms, _, l_st = experiments.measure(bench_search, LINEAR_SEARCH, calls, queries, repeats=reps)
+            b_ms, _, b_st = experiments.measure(bench_search, BINARY_SEARCH, calls, queries, repeats=reps)
+            combined, _, _ = experiments.measure(bench_search, SORT_AND_BINARY_SEARCH, calls, queries, repeats=reps)
+            full_ms.append(max(1e-4, combined))
             lin_ms_list.append(max(1e-4, l_ms))
             bin_ms_list.append(max(1e-4, b_ms))
             lin_steps_list.append(l_st / float(q_count))
             bin_steps_list.append(b_st / float(q_count))
             self.progress.emit(int(idx * 100 / len(BOYUTLAR_BENCHMARK)))
-        speedup = lin_ms_list[-1] / max(bin_ms_list[-1], 1e-6)
         return {
             "suite": "search",
             "xs": list(BOYUTLAR_BENCHMARK),
             "series_a": lin_ms_list,
             "series_b": bin_ms_list,
+            "series_full": full_ms,
             "bar_a": lin_steps_list,
             "bar_b": bin_steps_list,
             "label_a": "Linear Search — O(n)",
             "label_b": "Binary Search — O(log n)",
             "summary": (
-                f"50.000 kayıt (200 sorgu) · Linear: {lin_ms_list[-1]:.3f} ms ({lin_steps_list[-1]:.0f} adım/sorgu)  │  "
-                f"Binary: {bin_ms_list[-1]:.4f} ms ({bin_steps_list[-1]:.1f} adım/sorgu · {speedup:.0f}x hızlı)"
+                f"50.000 kayıt · Doğrusal {lin_ms_list[-1]:.2f} ms · "
+                f"İkili {bin_ms_list[-1]:.3f} ms · Sıralama dahil {full_ms[-1]:.2f} ms"
             ),
         }
 
@@ -495,10 +492,11 @@ class CrisisABWorker(QThread):
     completed = pyqtSignal(dict)
     failed = pyqtSignal(str)
 
-    def __init__(self, map_data: dict, scenario_key: str, parent=None):
+    def __init__(self, map_data: dict, scenario_key: str, mode: str, parent=None):
         super().__init__(parent)
         self.map_data = map_data
         self.scenario_key = scenario_key
+        self.mode = mode
 
     def run(self):
         try:
@@ -506,14 +504,15 @@ class CrisisABWorker(QThread):
             report = run_crisis_ab_comparison(
                 map_data=self.map_data,
                 scenario_key=self.scenario_key,
-                config_a=("heap", "greedy", "dijkstra"),
-                config_b=("merge", "knapsack", "astar"),
+                config_a=AB_MODES[self.mode][0],
+                config_b=AB_MODES[self.mode][1],
                 max_ticks=60,
                 vehicles_per_station=1,
                 budget_per_vehicle=12,
                 seed=2026,
                 progress_cb=self.progress.emit,
             )
+            report["mode"] = self.mode
             self.completed.emit(report)
         except Exception as exc:
             self.failed.emit(str(exc))
@@ -584,6 +583,7 @@ class CachedMapWidget(MapWidget):
         self.theme = "light"
         self.map_theme = "light"
         self.now_tick: int = 0
+        self._left_press = None
         self.interaction_mode: str = "call"  # 'call' | 'traffic' | 'close'
         self.call_records: list[dict] = []
         self.vehicles: list[dict] = []
@@ -603,6 +603,10 @@ class CachedMapWidget(MapWidget):
         self.show_station_labels: bool = False
         self.show_local_roads: bool = False
         self.show_visited: bool = False
+        self._scan_key = None
+        self._scan_timer = QTimer(self)
+        self._scan_timer.setInterval(33)
+        self._scan_timer.timeout.connect(self.update)
 
         # 30 FPS akıcı ekip hareketi durumu
         self.tick_phase: float = 0.0
@@ -653,7 +657,19 @@ class CachedMapWidget(MapWidget):
         self.act_sla = QAction("15+ Dk SLA Uyarı Halkası", self, checkable=True, checked=True)
         self.act_stations = QAction("23 Birim Adı Etiketi", self, checkable=True, checked=False)
         self.act_streets = QAction("Tüm Ara Sokaklar", self, checkable=True, checked=False)
-        self.act_visited = QAction("Taranan Düğümler (Dijkstra vs A*)", self, checkable=True, checked=False)
+        self.comparison_graph = None
+        self._comparison_key = None
+        self._comparison_rows = []
+        self.act_follow = QAction("Seçili ekibi takip et", self, checkable=True)
+        self.act_follow.toggled.connect(self.follow_team)
+        self._center_ids = {node["id"] for node, _ in self.centers}
+        self.act_graph = QAction("Graf görünümü", self, checkable=True)
+        self.act_graph.toggled.connect(self._toggle_graph)
+        self.act_focus = QAction("Yalnız seçili ekip rotası", self, checkable=True)
+        self.act_focus.toggled.connect(lambda _: self.update())
+        self.act_compare = QAction("A* ve Dijkstra rotalarını karşılaştır", self, checkable=True)
+        self.act_compare.toggled.connect(lambda _: self.update())
+        self.act_visited = QAction("Rota taramasını canlandır", self, checkable=True, checked=False)
 
         self.act_calls.toggled.connect(self.set_calls_visible)
         self.act_traffic.toggled.connect(self.set_traffic_layer_visible)
@@ -672,6 +688,10 @@ class CachedMapWidget(MapWidget):
             self.act_stations,
             self.act_streets,
             self.act_visited,
+            self.act_compare,
+            self.act_graph,
+            self.act_follow,
+            self.act_focus,
         ):
             if act is not None and not act.isSeparator():
                 self.layers_menu.addAction(act)
@@ -756,6 +776,8 @@ class CachedMapWidget(MapWidget):
         self.update()
 
     def set_visited_visible(self, visible: bool):
+        self._scan_key = None
+        self._scan_timer.stop()
         self.show_visited = bool(visible)
         if self.act_visited.isChecked() != self.show_visited:
             self.act_visited.setChecked(self.show_visited)
@@ -770,11 +792,11 @@ class CachedMapWidget(MapWidget):
         return dict(self._last_rendered_pos)
 
     def _get_cached_route_geom(self, vehicle: dict) -> dict | None:
-        """Aracın rota poligonunu, yay uzunluğu tablosunu ve QLineF segmentlerini tick başına tek kez önbellekler."""
+        """Aracın rota poligonunu, geçiş süresi tablosunu ve QLineF segmentlerini tick başına tek kez önbellekler."""
         route = vehicle.get("route_nodes", [])
         if len(route) < 2:
             return None
-        key = (int(vehicle["id"]), len(route), int(route[0]), int(route[-1]), int(route[len(route) // 2]))
+        key = (tuple(route), tuple(vehicle.get("route_times", ())))
         geom = self._route_geom_cache.get(key)
         if geom is not None:
             return geom
@@ -784,23 +806,21 @@ class CachedMapWidget(MapWidget):
         if len(pts) < 2:
             return None
 
-        cum: list[float] = [0.0]
+        cum = vehicle["route_times"]
         angles: list[float] = []
         lines: list[QLineF] = []
-        total = 0.0
         default_angle = -math.pi / 2.0
         for a, b in zip(pts, pts[1:]):
             dx = b.x() - a.x()
             dy = b.y() - a.y()
             seg = math.hypot(dx, dy)
-            total += seg
-            cum.append(total)
+
             angles.append(math.atan2(dy, dx) if seg > 1e-9 else default_angle)
             lines.append(QLineF(a, b))
 
         if len(self._route_geom_cache) > 256:
             self._route_geom_cache.clear()
-        geom = {"key": key, "pts": pts, "cum": cum, "angles": angles, "total": total, "lines": lines}
+        geom = {"key": key, "pts": pts, "cum": cum, "angles": angles, "total": cum[-1], "lines": lines}
         self._route_geom_cache[key] = geom
         return geom
 
@@ -812,17 +832,11 @@ class CachedMapWidget(MapWidget):
         total = geom["total"]
         if total <= 1e-9:
             return pts[-1], -math.pi / 2.0
-        if ratio <= 0.0:
-            return pts[0], angles[0]
         if ratio >= 1.0:
             return pts[-1], angles[-1]
 
         cum = geom["cum"]
-        target = ratio * total
-        idx = max(0, min(len(angles) - 1, bisect.bisect_right(cum, target) - 1))
-        seg_start = cum[idx]
-        seg_len = cum[idx + 1] - seg_start
-        local_t = (target - seg_start) / seg_len if seg_len > 1e-9 else 1.0
+        idx, local_t = route_position(cum, ratio)
         a, b = pts[idx], pts[idx + 1]
         return (
             QPointF(a.x() + (b.x() - a.x()) * local_t, a.y() + (b.y() - a.y()) * local_t),
@@ -842,19 +856,13 @@ class CachedMapWidget(MapWidget):
         if durum in (YOLDA, DONUSTE) and toplam > 0:
             geom = self._get_cached_route_geom(vehicle)
             if geom is not None:
-                if self.step_glide_active and vid in self.prev_vehicle_world_pos:
-                    target_ratio = max(0.0, min(1.0, (toplam - kalan) / float(toplam)))
-                    target_pt, angle = self._eval_route_geom(geom, target_ratio)
-                    start_pt = self.prev_vehicle_world_pos[vid]
-                    a = self.step_glide_alpha
-                    blended = QPointF(
-                        start_pt.x() + (target_pt.x() - start_pt.x()) * a,
-                        start_pt.y() + (target_pt.y() - start_pt.y()) * a,
-                    )
-                    if math.hypot(target_pt.x() - start_pt.x(), target_pt.y() - start_pt.y()) > 1e-6:
-                        angle = math.atan2(target_pt.y() - start_pt.y(), target_pt.x() - start_pt.x())
-                    return blended, angle
-                ratio = max(0.0, min(1.0, ((toplam - kalan) + self.tick_phase) / float(toplam)))
+                elapsed = toplam - kalan
+                if self.step_glide_active:
+                    phase = self.step_glide_alpha - 1 if elapsed else 0
+                else:
+                    phase = self.tick_phase
+                ratio = progress_ratio(toplam, kalan, vehicle.get("start_phase", 0.0),
+                                       phase, vehicle.get("rota_bekliyor", False))
                 return self._eval_route_geom(geom, ratio)
 
         nid = int(vehicle.get("mevcut_node_id", 0))
@@ -899,6 +907,116 @@ class CachedMapWidget(MapWidget):
                 return v
         return None
 
+    def follow_team(self):
+        if self.act_follow.isChecked():
+            for v in self.vehicles:
+                if v["id"] == self.selected_vehicle_id:
+                    pt, _ = self.compute_vehicle_world_state(v, self._base_transform_params()[0])
+                    if self.zoom < 2.6 or not self.rect().adjusted(110, 110, -110, -110).contains(
+                            self.world_to_screen(pt).toPoint()):
+                        self.focus_world_point(pt, min_zoom=2.6)
+                    break
+
+    def _toggle_graph(self, enabled):
+        self.show_graph = enabled
+        self._refresh_vector_cache()
+
+    def _draw_comparison(self, painter, ox, oy, scale):
+        if not self.act_compare.isChecked() or self.comparison_graph is None:
+            return
+        moving = [v for v in self.vehicles if v["durum"] in (YOLDA, DONUSTE)
+                  and len(v["route_nodes"]) > 1]
+        if not moving:
+            self._comparison_key = None
+            self._comparison_rows = []
+            return
+        target = min(moving, key=lambda v: (v["id"] != self.selected_vehicle_id,
+                                            v["id"] != self.last_assigned_vehicle_id))
+        route = target["route_nodes"]
+        key = (self.comparison_graph, route[0], route[-1], self.road_signature)
+        if key != self._comparison_key:
+            self._comparison_key = key
+            self._comparison_rows = []
+            for name, fn, color, width, style in (
+                ("Dijkstra", dijkstra_csr, "#0284C7", 5.5, Qt.PenStyle.SolidLine),
+                ("A*", astar_csr, "#F97316", 2.6, Qt.PenStyle.DashLine),
+            ):
+                cost, path, count = fn(self.comparison_graph, route[0], route[-1])
+                pen = QPen(QColor(color), width, style)
+                pen.setCosmetic(True)
+                duration = f"{cost:.2f} dk".replace(".", ",") if path else "Yol yok"
+                label = f"{name}   {duration}   ·   {count} kavşak"
+                self._comparison_rows.append((pen, QPolygonF([self.world_pts[i] for i in path]), label))
+        painter.save()
+        painter.translate(ox, oy)
+        painter.scale(scale, scale)
+        for pen, points, _ in self._comparison_rows:
+            painter.setPen(pen)
+            if len(points) > 1:
+                painter.drawPolyline(points)
+        painter.restore()
+        return self.vehicle_codes.get(target["id"], str(target["id"]))
+
+    def _draw_comparison_key(self, painter, code):
+        painter.save()
+        painter.setFont(QFont("Segoe UI", 9, QFont.Weight.DemiBold))
+        rows = self._comparison_rows if code else []
+        heading = f"{code} · Rota karşılaştırması" if code else "Karşılaştırma için hareketli ekip bekleniyor"
+        width = max([painter.fontMetrics().horizontalAdvance(heading) + 24] +
+                    [painter.fontMetrics().horizontalAdvance(row[2]) + 62 for row in rows])
+        height = 30 + 23 * len(rows)
+        painter.translate(12, self.height() - 48 - height)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(22, 30, 48, 238))
+        painter.drawRoundedRect(QRectF(0, 0, width, height), 7, 7)
+        painter.setPen(QColor("white"))
+        painter.drawText(12, 20, heading)
+        for i, (pen, _, label) in enumerate(rows):
+            y = 42 + i * 23
+            painter.setPen(pen)
+            painter.drawLine(12, y - 4, 39, y - 4)
+            painter.setPen(QColor("white"))
+            painter.drawText(48, y, label)
+        painter.restore()
+
+    def _draw_outgoing(self, painter, to_screen):
+        """İşaretlenen kavşağın giden kenarları ve güncel dakika ağırlıkları."""
+        u = self.hover_node
+        graph = self.comparison_graph
+        origin = to_screen(u)
+        painter.save()
+        painter.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
+        boxes = []
+        for v in graph.neighbors_of(u):
+            dest = to_screen(v)
+            line = QLineF(origin, dest)
+            if line.length() < 1:
+                continue
+            weight = graph.edge_weight(u, v)
+            col = QColor("#BE123C" if weight >= 1e8 else "#0369A1")
+            painter.setPen(QPen(col, 2.6))
+            painter.drawLine(line)
+            painter.save()
+            painter.translate(line.pointAt(0.72))
+            painter.rotate(-line.angle())
+            painter.setBrush(col)
+            painter.drawPolygon(QPolygonF([QPointF(4, 0), QPointF(-3, -4), QPointF(-3, 4)]))
+            painter.restore()
+            label = "Kapalı" if weight >= 1e8 else f"{weight*60:.1f} sn"
+            width = painter.fontMetrics().horizontalAdvance(label) + 14
+            anchor = line.pointAt(0.5)
+            x = min(max(2, anchor.x() - width / 2), self.width() - width - 2)
+            y = min(max(2, anchor.y() - 26), self.height() - 70)
+            box = QRectF(x, y, width, 21)
+            while any(box.intersects(other) for other in boxes):
+                box.translate(0, 23)
+            boxes.append(box)
+            painter.setBrush(col)
+            painter.drawRoundedRect(box, 4, 4)
+            painter.setPen(QColor("white"))
+            painter.drawText(box, Qt.AlignmentFlag.AlignCenter, label)
+        painter.restore()
+
     def _draw_bottom_bar_and_scale(self, painter: QPainter, eff_scale: float):
         is_dark = self.theme == "dark"
         bg_col = QColor(15, 19, 29, 224) if is_dark else QColor(255, 255, 255, 234)
@@ -924,6 +1042,9 @@ class CachedMapWidget(MapWidget):
                 f"42.325 Kavşak · {len(self.centers)} Birim · {self.zoom:.1f}x{road_note}"
             )
 
+        if self.show_graph:
+            msg = (f"Kavşak #{self.hover_node} · Giden yollar ve geçiş süreleri" if self.hover_node >= 0
+                   else "Yön ve süre için kavşağın üzerine gelin")
         painter.setFont(QFont("Segoe UI", 8, QFont.Weight.DemiBold))
         msg_w = min(self.width() - 175.0, painter.fontMetrics().horizontalAdvance(msg) + 24.0)
         if msg_w > 90.0:
@@ -1058,23 +1179,43 @@ class CachedMapWidget(MapWidget):
                     for mp in closed_midpoints[:40]:
                         painter.drawEllipse(mp, 4.0, 4.0)
 
-        # 4. Opsiyonel Taranan Düğümler (Tek C++ drawPoints çağrısıyla sıfır kasma)
-        if self.show_visited:
-            vis_vehicle = self._visited_target_vehicle()
-            if vis_vehicle is not None:
-                vis_ids = vis_vehicle.get("visited_nodes", [])
-                if vis_ids:
-                    vis_color = QColor(colors["visited"])
-                    vis_color.setAlpha(115 if self.theme == "light" else 135)
-                    painter.setPen(QPen(vis_color, 4.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-                    painter.drawPoints(QPolygonF([to_screen(nid) for nid in vis_ids if 0 <= nid < n]))
+        scanning = None
+        target = self._visited_target_vehicle() if self.show_visited else None
+        if target and len(target["route_nodes"]) > 1:
+            ids = target["visited_nodes"]
+            key = (target["id"], target["durum"], tuple(target["route_nodes"]), len(ids))
+            if key != self._scan_key:
+                self._scan_key = key
+                self._scan_points = QPolygonF([self.world_pts[i] for i in ids])
+                self._scan_start = time.perf_counter()
+                self._scan_timer.start()
+            fraction = min(1.0, (time.perf_counter() - self._scan_start) / 1.6)
+            points = self._scan_points
+            if fraction < 1:
+                scanning = target["id"]
+                points = points[:max(1, int(len(ids) * fraction))]
+            else:
+                self._scan_timer.stop()
+            painter.save()
+            painter.translate(ox, oy)
+            painter.scale(eff_scale, eff_scale)
+            color = QColor(colors["visited"])
+            color.setAlpha(145)
+            pen = QPen(color, 4.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
+            pen.setCosmetic(True)
+            painter.setPen(pen)
+            painter.drawPoints(points)
+            painter.restore()
+        else:
+            self._scan_key = None
+            self._scan_timer.stop()
 
         # 5. Aktif Ekip Rotaları (Dünya koordinatında önbellekli QLineF dizisi + tek C++ drawLines çağrısı)
         active_route_keys: list[tuple] = []
         active_geoms: list[tuple[int, str, dict]] = []
         for vehicle in self.vehicles:
             durum = vehicle.get("durum")
-            if durum not in (YOLDA, DONUSTE):
+            if durum not in (YOLDA, DONUSTE) or vehicle["id"] == scanning:
                 continue
             geom = self._get_cached_route_geom(vehicle)
             if geom is not None:
@@ -1106,7 +1247,8 @@ class CachedMapWidget(MapWidget):
             painter.save()
             painter.translate(ox, oy)
             painter.scale(eff_scale, eff_scale)
-            dim_alpha = 115 if self.selected_vehicle_id is not None else 215
+            focused = self.selected_vehicle_id is not None and bool(self._selected_lines)
+            dim_alpha = (0 if self.act_focus.isChecked() else 45) if focused else (120 if len(active_geoms) > 12 else 210)
             if self._batch_out_lines:
                 out_col = QColor(colors["route_out"])
                 out_col.setAlpha(dim_alpha)
@@ -1137,6 +1279,7 @@ class CachedMapWidget(MapWidget):
                 painter.drawLines(self._selected_lines)
             painter.restore()
 
+        comparison_code = self._draw_comparison(painter, ox, oy, eff_scale)
         # 6. Fare Altındaki Kavşak Halkası
         if 0 <= self.hover_node < n:
             hp = to_screen(self.hover_node)
@@ -1157,13 +1300,49 @@ class CachedMapWidget(MapWidget):
         }
         badge_font = QFont("Segoe UI", 8, QFont.Weight.Bold)
         label_font = QFont("Segoe UI", 8, QFont.Weight.DemiBold)
-        occupied_labels: list[QRectF] = []
+        occupied = {}
+
+        def cells(rect):
+            for x in range(math.floor(rect.left() / 36), math.floor(rect.right() / 36) + 1):
+                for y in range(math.floor(rect.top() / 36), math.floor(rect.bottom() / 36) + 1):
+                    yield x, y
+
+        def reserve(rect):
+            for key in cells(rect):
+                occupied.setdefault(key, []).append(rect)
+
+        def overlaps(rect):
+            return any(rect.intersects(other) for key in cells(rect) for other in occupied.get(key, ()))
+
+        reserve(QRectF(self.floating_bar.geometry()))
+        reserve(QRectF(0, h_bound - 44, w_bound, 44))
+        # Sabit ekran aralıkları yalnız çizimi etkiler, rota koordinatları değişmez.
+        def place_marker(origin, radius):
+            for distance, steps in ((0, 1), (19, 8), (36, 12)):
+                for i in range(steps):
+                    angle = math.tau * i / steps
+                    pos = origin + QPointF(distance * math.cos(angle), distance * math.sin(angle))
+                    box = QRectF(pos.x() - radius, pos.y() - radius, radius * 2, radius * 2)
+                    if not (0 <= pos.x() <= w_bound and 0 <= pos.y() <= h_bound):
+                        continue
+                    if overlaps(box):
+                        continue
+                    reserve(box)
+                    if distance:
+                        painter.setPen(QPen(QColor(colors["text"]), 0.65))
+                        painter.drawLine(origin, pos)
+                    return pos
+            reserve(QRectF(origin.x() - radius, origin.y() - radius, 2 * radius, 2 * radius))
+            return origin
+
+        dense = sum(v["durum"] != MUSAIT for v in self.vehicles) > 12
 
         for node, station_label in self.centers:
             nid = int(node["id"])
             pt = to_screen(nid)
             if not (-30.0 <= pt.x() <= w_bound + 30.0 and -30.0 <= pt.y() <= h_bound + 30.0):
                 continue
+            reserve(QRectF(pt.x() - 10, pt.y() - 10, 20, 20))
             letter, hex_color = station_meta[node["tip"]]
             base_col = QColor(hex_color)
 
@@ -1185,7 +1364,7 @@ class CachedMapWidget(MapWidget):
             painter.setPen(QColor("#FFFFFF"))
             painter.drawText(QRectF(pt.x() - 8.8, pt.y() - 8.8, 17.6, 17.6), Qt.AlignmentFlag.AlignCenter, letter)
 
-            if self.show_station_labels or self.zoom >= 1.65 or nid == self.hover_node:
+            if self.show_station_labels or self.zoom >= 2.5 or nid == self.hover_node:
                 painter.setFont(label_font)
                 fm = painter.fontMetrics()
                 short_name = station_label if len(station_label) <= 32 else station_label[:30] + "…"
@@ -1194,8 +1373,8 @@ class CachedMapWidget(MapWidget):
                 text_rect = QRectF(pt.x() + 11.0, pt.y() - th * 0.5, tw, th)
                 if text_rect.right() > w_bound - 10.0:
                     text_rect.moveLeft(pt.x() - tw - 11.0)
-                if not any(text_rect.adjusted(-3, -2, 3, 2).intersects(other) for other in occupied_labels):
-                    occupied_labels.append(text_rect)
+                if not overlaps(text_rect.adjusted(-3, -2, 3, 2)):
+                    reserve(text_rect)
                     bg = QColor(colors["label_bg"])
                     bg.setAlpha(232)
                     painter.setPen(QPen(base_col, 1.0))
@@ -1205,71 +1384,104 @@ class CachedMapWidget(MapWidget):
                     painter.drawText(text_rect, Qt.AlignmentFlag.AlignCenter, short_name)
 
         # 8. Acil Çağrı Noktaları + Zarif 15+ Dk SLA Gecikme Halkası
-        calls_by_node: dict[int, list[dict]] = {}
-        if self.show_calls:
-            for call in self.call_records:
-                nid = int(call["node_id"])
-                if 0 <= nid < n:
-                    calls_by_node.setdefault(nid, []).append(call)
+        # Çağrı katmanını kamera veya veriler değiştiğinde bir kez çiz.
+        dpr = self.devicePixelRatioF()
+        cluster_key = (id(self.call_records), eff_scale, ox, oy, w_bound, h_bound, self.show_calls,
+                       self.selected_call_id, self.last_clicked_node_id, self.theme, self.show_sla_rings,
+                       self.show_station_labels, self.hover_node if self.hover_node in self._center_ids else -1,
+                       self.floating_bar.geometry(), dpr)
+        if getattr(self, "_cluster_key", None) != cluster_key:
+            self._call_layer = QPixmap(round(w_bound * dpr), round(h_bound * dpr))
+            self._call_layer.setDevicePixelRatio(dpr)
+            self._call_layer.fill(Qt.GlobalColor.transparent)
+            screen_painter = painter
+            painter = QPainter(self._call_layer)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            self._sla_points = []
+            calls_by_node: dict[int, list[dict]] = {}
+            if self.show_calls:
+                for call in self.call_records:
+                    nid = int(call["node_id"])
+                    if 0 <= nid < n:
+                        calls_by_node.setdefault(nid, []).append(call)
 
-        call_clusters: dict[tuple, list[tuple[int, dict]]] = {}
-        for node_id, calls in calls_by_node.items():
-            pt = to_screen(node_id)
-            pinned = any(
-                int(call["id"]) == self.selected_call_id or node_id == self.last_clicked_node_id
-                for call in calls
-            )
-            cell = (round(pt.x() / 26.0), round(pt.y() / 26.0))
-            key = ("pinned", node_id) if pinned or self.zoom >= 2.8 else ("cell", *cell)
-            call_clusters.setdefault(key, []).extend((node_id, call) for call in calls)
-
-        pulse = 0.5 + 0.5 * math.sin(self.tick_phase * 2.0 * math.pi)
-        for cluster in call_clusters.values():
-            node_ids = [item[0] for item in cluster]
-            calls = [item[1] for item in cluster]
-            pt = QPointF(
-                sum(to_screen(node_id).x() for node_id in node_ids) / len(node_ids),
-                sum(to_screen(node_id).y() for node_id in node_ids) / len(node_ids),
-            )
-            if not (-25.0 <= pt.x() <= w_bound + 25.0 and -25.0 <= pt.y() <= h_bound + 25.0):
-                continue
-            rep = max(calls, key=lambda c: (float(c["puan"]), -int(c["id"])))
-            c_color = QColor(call_palette.get(int(rep["tur"]), PASTEL_ROSE))
-            is_selected = any(int(c["id"]) == self.selected_call_id for c in calls)
-            is_clicked = any(node_id == self.last_clicked_node_id for node_id in node_ids)
-
-            # 15+ dk bekleyen atama bekleyen çağrılar için ince SLA uyarı halkası
-            has_sla_breach = self.show_sla_rings and any(
-                ("arac_id" not in c) and (self.now_tick - int(c.get("gelis_tick", 0)) >= SLA_THRESHOLD_MIN)
-                for c in calls
-            )
-            if has_sla_breach:
-                sla_r = 12.0 + 2.6 * pulse
-                sla_col = QColor("#E11D48" if self.theme == "light" else "#FB7185")
-                sla_col.setAlpha(int(175 - 55 * pulse))
-                painter.setBrush(Qt.BrushStyle.NoBrush)
-                painter.setPen(QPen(sla_col, 1.45))
-                painter.drawEllipse(pt, sla_r, sla_r)
-
-            if is_selected or is_clicked:
-                ring_color = QColor(c_color)
-                ring_color.setAlpha(205)
-                painter.setBrush(Qt.BrushStyle.NoBrush)
-                painter.setPen(QPen(ring_color, 2.1))
-                painter.drawEllipse(pt, 10.8, 10.8)
-
-            radius = 8.4 if len(calls) > 1 else 5.5
-            painter.setPen(QPen(QColor(colors["outline"]), 1.5))
-            painter.setBrush(QBrush(c_color))
-            painter.drawEllipse(pt, radius, radius)
-            if len(calls) > 1:
-                painter.setFont(badge_font)
-                painter.setPen(QColor("#FFFFFF"))
-                painter.drawText(
-                    QRectF(pt.x() - radius, pt.y() - radius, radius * 2, radius * 2),
-                    Qt.AlignmentFlag.AlignCenter,
-                    str(len(calls)),
+            call_clusters: dict[tuple, list[tuple[int, dict]]] = {}
+            for node_id, calls in calls_by_node.items():
+                pt = to_screen(node_id)
+                pinned = any(
+                    int(call["id"]) == self.selected_call_id or node_id == self.last_clicked_node_id
+                    for call in calls
                 )
+                if not (-50 <= pt.x() <= w_bound + 50 and -50 <= pt.y() <= h_bound + 50):
+                    continue
+                spacing = 42 if len(self.call_records) > 500 else 26
+                cell = (round(pt.x() / spacing), round(pt.y() / spacing))
+                key = ("pinned", node_id) if pinned or (self.zoom >= 2.8 and len(self.call_records) <= 500) else ("cell", *cell)
+                call_clusters.setdefault(key, []).extend((node_id, call) for call in calls)
+
+            for cluster in call_clusters.values():
+                node_ids = [item[0] for item in cluster]
+                calls = [item[1] for item in cluster]
+                pt = QPointF(
+                    sum(to_screen(node_id).x() for node_id in node_ids) / len(node_ids),
+                    sum(to_screen(node_id).y() for node_id in node_ids) / len(node_ids),
+                )
+                if not (-25.0 <= pt.x() <= w_bound + 25.0 and -25.0 <= pt.y() <= h_bound + 25.0):
+                    continue
+                rep = max(calls, key=lambda c: (float(c["puan"]), -int(c["id"])))
+                c_color = QColor(call_palette.get(int(rep["tur"]), PASTEL_ROSE))
+                is_selected = any(int(c["id"]) == self.selected_call_id for c in calls)
+                is_clicked = any(node_id == self.last_clicked_node_id for node_id in node_ids)
+
+                # 15+ dk bekleyen atama bekleyen çağrılar için ince SLA uyarı halkası
+                has_sla_breach = self.show_sla_rings and any(
+                    ("arac_id" not in c) and (self.now_tick - int(c.get("gelis_tick", 0)) >= SLA_THRESHOLD_MIN)
+                    for c in calls
+                )
+                critical = any(c["oncelik"] == 5 and "arac_id" not in c for c in calls)
+                pt = place_marker(pt, 12 if has_sla_breach or is_selected or critical else 9)
+                if critical:
+                    painter.setPen(QPen(QColor("#E11D48"), 2.4))
+                    painter.setBrush(Qt.BrushStyle.NoBrush)
+                    painter.drawEllipse(pt, 10.5, 10.5)
+                if has_sla_breach:
+                    self._sla_points.append(pt)
+
+                if is_selected or is_clicked:
+                    ring_color = QColor(c_color)
+                    ring_color.setAlpha(205)
+                    painter.setBrush(Qt.BrushStyle.NoBrush)
+                    painter.setPen(QPen(ring_color, 2.1))
+                    painter.drawEllipse(pt, 10.8, 10.8)
+
+                radius = 8.4 if len(calls) > 1 else 5.5
+                painter.setPen(QPen(QColor(colors["outline"]), 1.5))
+                painter.setBrush(QBrush(c_color))
+                painter.drawEllipse(pt, radius, radius)
+                if len(calls) > 1:
+                    painter.setFont(badge_font)
+                    painter.setPen(QColor("#FFFFFF"))
+                    painter.drawText(
+                        QRectF(pt.x() - radius, pt.y() - radius, radius * 2, radius * 2),
+                        Qt.AlignmentFlag.AlignCenter,
+                        str(len(calls)),
+                    )
+
+            painter.end()
+            painter = screen_painter
+            self._cluster_key = cluster_key
+            self._call_occupied = occupied
+        occupied = {k: list(items) for k, items in self._call_occupied.items()}
+        painter.drawPixmap(0, 0, self._call_layer)
+        if self._sla_points:
+            pulse = 0.5 + 0.5 * math.sin(self.tick_phase * 2.0 * math.pi)
+            sla_r = 12.0 + 2.6 * pulse
+            sla_col = QColor("#E11D48" if self.theme == "light" else "#FB7185")
+            sla_col.setAlpha(int(175 - 55 * pulse))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(QPen(sla_col, 1.45))
+            for pt in self._sla_points:
+                painter.drawEllipse(pt, sla_r, sla_r)
 
         # 9. 30 FPS Akıcı Süzülen Ekipler
         veh_font = QFont("Segoe UI", 7, QFont.Weight.Bold)
@@ -1294,6 +1506,8 @@ class CachedMapWidget(MapWidget):
             if not (-30.0 <= pt.x() <= w_bound + 30.0 and -30.0 <= pt.y() <= h_bound + 30.0):
                 continue
 
+            pt = place_marker(pt, 11 if vid == self.selected_vehicle_id else 8)
+            self._last_rendered_pos[vid] = pt
             v_color = QColor(state_palette.get(durum, "#16A34A"))
             is_selected = vid == self.selected_vehicle_id
 
@@ -1304,6 +1518,7 @@ class CachedMapWidget(MapWidget):
 
             painter.save()
             painter.translate(pt)
+            painter.scale(1.18, 1.18)
             painter.rotate(math.degrees(angle_rad) + 90.0)
             painter.setPen(QPen(QColor(colors["outline"]), 1.3))
             painter.setBrush(QBrush(v_color))
@@ -1320,9 +1535,23 @@ class CachedMapWidget(MapWidget):
             painter.restore()
 
             code = self.vehicle_codes.get(vid, f"EKP-{vid}")
-            if durum != MUSAIT or is_selected:
+            if is_selected or (durum != MUSAIT and (not dense or self.zoom >= 2.5)):
                 painter.setFont(veh_font)
-                tag_rect = QRectF(pt.x() + 7.5, pt.y() - 7.5, 43.0, 14.5)
+                width = painter.fontMetrics().horizontalAdvance(code) + 10
+                height = painter.fontMetrics().height() + 4
+                places = [(9, -height / 2), (-width - 9, -height / 2),
+                          (-width / 2, -height - 9), (-width / 2, 9)]
+                for dx, dy in places:
+                    tag_rect = QRectF(pt.x() + dx, pt.y() + dy, width, height)
+                    if not self.rect().contains(tag_rect.toAlignedRect()):
+                        continue
+                    if not overlaps(tag_rect):
+                        break
+                else:
+                    if not is_selected:
+                        continue
+                    tag_rect = QRectF(pt.x() + 9, pt.y() - height / 2, width, height)
+                reserve(tag_rect.adjusted(-2, -2, 2, 2))
                 tag_bg = QColor(colors["label_bg"])
                 tag_bg.setAlpha(232)
                 painter.setPen(QPen(v_color, 1.0))
@@ -1331,32 +1560,43 @@ class CachedMapWidget(MapWidget):
                 painter.setPen(QColor(colors["text"]))
                 painter.drawText(tag_rect, Qt.AlignmentFlag.AlignCenter, code)
 
+        if self.show_graph and self.comparison_graph and 0 <= self.hover_node < n:
+            self._draw_outgoing(painter, to_screen)
         # 10. Alt Bilgi Çubuğu ve Ölçek
+        if self.act_compare.isChecked():
+            self._draw_comparison_key(painter, comparison_code)
         self._draw_bottom_bar_and_scale(painter, eff_scale)
 
     def mousePressEvent(self, event):
         if event.button() in (Qt.MouseButton.RightButton, Qt.MouseButton.MiddleButton):
+            self.act_follow.setChecked(False)
+            self._left_press = None
             self._last_drag_pos = event.position()
             self.setCursor(Qt.CursorShape.ClosedHandCursor)
-            return
-        if event.button() != Qt.MouseButton.LeftButton:
-            return
-        best_id = self._find_nearest_node(event.position())
-        if best_id != -1:
-            self.last_clicked_node_id = best_id
-            self.node_selected.emit(best_id)
+        elif event.button() == Qt.MouseButton.LeftButton and self._last_drag_pos is None:
+            self._left_press = event.position()
+
+    def _pan_to(self, pos):
+        delta = pos - self._last_drag_pos
+        self._last_drag_pos = pos
+        old_pan = QPointF(self.pan_offset)
+        self.pan_offset += delta
+        self._clamp_camera()
+        if self.pan_offset != old_pan:
             self.update()
+            self._schedule_cache_refresh(75)
 
     def mouseMoveEvent(self, event):
+        if self._left_press is not None:
+            if (event.position() - self._left_press).manhattanLength() < QApplication.startDragDistance():
+                return
+            self.act_follow.setChecked(False)
+            self._last_drag_pos = self._left_press
+            self._left_press = None
+            self.hover_node = -1
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
         if self._last_drag_pos is not None:
-            delta = event.position() - self._last_drag_pos
-            self._last_drag_pos = event.position()
-            old_pan = QPointF(self.pan_offset)
-            self.pan_offset += delta
-            self._clamp_camera()
-            if self.pan_offset != old_pan:
-                self.update()
-                self._schedule_cache_refresh(75)
+            self._pan_to(event.position())
         else:
             nearest = self._find_nearest_node(event.position())
             if nearest != self.hover_node:
@@ -1364,7 +1604,19 @@ class CachedMapWidget(MapWidget):
                 self.update()
 
     def mouseReleaseEvent(self, event):
-        if event.button() in (Qt.MouseButton.RightButton, Qt.MouseButton.MiddleButton):
+        if event.button() == Qt.MouseButton.LeftButton and self._left_press is not None:
+            origin = self._left_press
+            self._left_press = None
+            if (event.position() - origin).manhattanLength() < QApplication.startDragDistance():
+                best_id = self._find_nearest_node(origin)
+                if best_id != -1:
+                    self.last_clicked_node_id = best_id
+                    self.node_selected.emit(best_id)
+                    self.update()
+                return
+            self._last_drag_pos = origin
+        if self._last_drag_pos is not None and not event.buttons():
+            self._pan_to(event.position())
             self._last_drag_pos = None
             self.unsetCursor()
             self._refresh_vector_cache()
@@ -1420,6 +1672,7 @@ class ControlPanel(QWidget):
         self._map_data = load_map_json(str(self.map_path))
         self._shared_csr = None
         self.theme = "light"
+        self._tick_worker = None
         self.worker: BenchmarkWorker | None = None
         self.ab_worker: CrisisABWorker | None = None
         self._last_benchmark_payload: dict | None = None
@@ -1430,6 +1683,10 @@ class ControlPanel(QWidget):
         self._team_filter_tur: int | None = None
         self._saved_panel_width: int = max(460, int(window_width * 0.32))
 
+        self._last_tick_stats = None
+        self._baseline = None
+        self._timeline = {}
+        self._replay_until = None
         self._is_running: bool = False
         self._tick_interval_ms: int = SPEED_OPTIONS[1][1]
         self._last_frame_ts: float = 0.0
@@ -1484,6 +1741,12 @@ class ControlPanel(QWidget):
             counters[v.tur] += 1
             self._vehicle_codes[v.id] = f"{TUR_EKIP_ONEK[v.tur]}-{counters[v.tur]}"
 
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "bar_layout"):
+            self.bar_layout.setDirection(QBoxLayout.Direction.TopToBottom if self.width() < 1500
+                                         else QBoxLayout.Direction.LeftToRight)
+
     def _build_ui(self, window_width: int):
         root_v = QVBoxLayout(self)
         root_v.setContentsMargins(10, 8, 10, 10)
@@ -1492,20 +1755,23 @@ class ControlPanel(QWidget):
         # ==================== 1. TEK İNCE ÜST KOMUTA ŞERİDİ (~48 px) ====================
         self.top_bar = QFrame()
         self.top_bar.setObjectName("topCommandBar")
-        self.top_bar.setFixedHeight(50)
-        top_row = QHBoxLayout(self.top_bar)
-        top_row.setContentsMargins(14, 6, 14, 6)
-        top_row.setSpacing(10)
+        self.bar_layout = QBoxLayout(QBoxLayout.Direction.LeftToRight, self.top_bar)
+        self.bar_layout.setContentsMargins(12, 6, 12, 6)
+        self.bar_layout.setSpacing(7)
+        top_row = QHBoxLayout()
+        top_row.setSpacing(8)
+        self.bar_layout.addLayout(top_row, 1)
 
-        brand = QLabel("112 ANKARA KOMUTA MERKEZİ")
+        brand = QLabel("112 KOMUTA MERKEZİ")
         brand.setObjectName("brandHeading")
+        brand.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
         top_row.addWidget(brand)
 
         self.scenario_combo = QComboBox()
         self.scenario_combo.addItem("Senaryo: Normal Akış", "normal")
         for key, spec in SCENARIO_CATALOG.items():
             self.scenario_combo.addItem(f"Afet: {spec['title']}", key)
-        self.scenario_combo.setMinimumWidth(210)
+        self.scenario_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
         top_row.addWidget(self.scenario_combo)
 
         top_row.addSpacing(4)
@@ -1515,23 +1781,32 @@ class ControlPanel(QWidget):
         self.reset_button = QPushButton("Sıfırla")
         self.speed_combo = QComboBox()
         for label, _ in SPEED_OPTIONS:
-            self.speed_combo.addItem(label)
+            self.speed_combo.addItem(label.split()[0])
+            self.speed_combo.setItemData(self.speed_combo.count()-1, label, Qt.ItemDataRole.ToolTipRole)
         self.speed_combo.setCurrentIndex(1)
 
         top_row.addWidget(self.play_pause_button)
         top_row.addWidget(self.step_button)
+        self.trace_button = QPushButton("Karar adımları")
+        self.trace_button.setToolTip("Son atama turunu incele")
+        self.trace_button.clicked.connect(self._open_trace)
+        top_row.addWidget(self.trace_button)
         top_row.addWidget(self.reset_button)
         top_row.addWidget(self.speed_combo)
 
         top_row.addStretch(1)
+        top_row = QHBoxLayout()
+        top_row.setSpacing(7)
+        self.bar_layout.addLayout(top_row)
 
         total_teams = len(self.engine.vehicles)
         self.card_clock = StatPill("Saat", "0 dk")
         self.card_pending = StatPill("Bekleyen", "0")
+        self.card_critical = StatPill("Kritik bekleyen", "0")
         self.card_active = StatPill("Müdahale", "0")
         self.card_done = StatPill("Tamamlanan", "0")
         self.card_teams = StatPill("Müsait Ekip", f"{total_teams}/{total_teams}")
-        for pill in (self.card_clock, self.card_pending, self.card_active, self.card_done, self.card_teams):
+        for pill in (self.card_clock, self.card_pending, self.card_critical, self.card_active, self.card_done, self.card_teams):
             top_row.addWidget(pill)
 
         top_row.addSpacing(4)
@@ -1553,12 +1828,12 @@ class ControlPanel(QWidget):
         # Sol: Tam Odaklı Merkez Ankara Haritası (üstünde kalabalık başlık/şerit yok)
         self.map_widget = CachedMapWidget(str(self.map_path), map_data=self._map_data)
         self.map_widget.vehicle_codes = self._vehicle_codes
-        self.map_widget.setMinimumSize(640, 560)
+        self.map_widget.setMinimumSize(580, 480)
         self.splitter.addWidget(self.map_widget)
 
         # Sağ: İç İçe Çerçevesiz 3 Sekmeli Ferah Panel
         self.right_panel = QWidget()
-        self.right_panel.setMinimumWidth(440)
+        self.right_panel.setMinimumWidth(470)
         panel_layout = QVBoxLayout(self.right_panel)
         panel_layout.setContentsMargins(2, 0, 0, 0)
         panel_layout.setSpacing(0)
@@ -1581,10 +1856,15 @@ class ControlPanel(QWidget):
         self.priority_spin.setRange(1, 5)
         self.priority_spin.setValue(4)
         self.priority_spin.setPrefix("Öncelik ")
-        self.random_calls_button = QPushButton("+3 Örnek Çağrı")
+        self.demand_spin = QSpinBox()
+        self.demand_spin.setRange(1, 3)
+        self.demand_spin.setSuffix(" ekip")
+        self.demand_spin.setToolTip("Haritadan açılan çağrı için gerekli ekip sayısı")
+        self.random_calls_button = QPushButton("+3 Örnek")
         self.random_calls_button.setObjectName("primaryButton")
         create_row.addWidget(self.call_type_combo, 2)
         create_row.addWidget(self.priority_spin, 2)
+        create_row.addWidget(self.demand_spin, 2)
         create_row.addWidget(self.random_calls_button, 3)
         op_layout.addLayout(create_row)
 
@@ -1592,10 +1872,15 @@ class ControlPanel(QWidget):
         search_row = QHBoxLayout()
         search_row.setSpacing(7)
         self.search_input = QLineEdit()
-        self.search_input.setPlaceholderText("Çağrı #ID ara (C11 Linear vs Binary Search)…")
+        self.search_input.setPlaceholderText("Çağrı numarası ara…")
         self.search_button = QPushButton("Ara")
         search_row.addWidget(self.search_input, 1)
         search_row.addWidget(self.search_button)
+        self.critical_filter = QPushButton("Yalnız kritik")
+        self.critical_filter.setCheckable(True)
+        self.critical_filter.setObjectName("segmentButton")
+        self.critical_filter.toggled.connect(self._filter_critical)
+        search_row.addWidget(self.critical_filter)
         op_layout.addLayout(search_row)
 
         self.search_feedback = QLabel("")
@@ -1616,20 +1901,26 @@ class ControlPanel(QWidget):
         self.btn_view_pending.setObjectName("segmentButton")
         seg_row.addWidget(self.btn_view_active, 1)
         seg_row.addWidget(self.btn_view_pending, 1)
+        self.history_button = QPushButton("Geçmiş")
+        self.history_button.setCheckable(True)
+        self.history_button.setObjectName("segmentButton")
+        self.history_button.clicked.connect(lambda: self._switch_call_view(2))
+        seg_row.addWidget(self.history_button)
         op_layout.addLayout(seg_row)
 
         self.call_stack = QStackedWidget()
         self.active_table = QTableWidget(0, 5)
         self.active_table.setHorizontalHeaderLabels(["Çağrı", "Tür", "Öncelik", "Görevli Ekip", "Kalan"])
         self.active_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.active_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
         self.active_table.verticalHeader().setVisible(False)
-        self.active_table.verticalHeader().setDefaultSectionSize(31)
+        self.active_table.verticalHeader().setDefaultSectionSize(47)
         self.active_table.setAlternatingRowColors(True)
         self.active_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.active_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
 
-        self.pending_table = QTableWidget(0, 5)
-        self.pending_table.setHorizontalHeaderLabels(["Çağrı", "Tür", "Öncelik", "Bekleme", "Puan"])
+        self.pending_table = QTableWidget(0, 6)
+        self.pending_table.setHorizontalHeaderLabels(["Çağrı", "Tür", "Öncelik", "Ekip", "Bekleme", "Puan"])
         self.pending_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.pending_table.verticalHeader().setVisible(False)
         self.pending_table.verticalHeader().setDefaultSectionSize(31)
@@ -1639,8 +1930,39 @@ class ControlPanel(QWidget):
 
         self.call_stack.addWidget(self.active_table)
         self.call_stack.addWidget(self.pending_table)
+        self.history_table = QTableWidget(0, 5)
+        self.history_table.setHorizontalHeaderLabels(["Çağrı", "Tür", "Öncelik", "Ekip", "Bitiş"])
+        self.history_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.history_table.verticalHeader().hide()
+        self.history_table.setAlternatingRowColors(True)
+        self.history_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.history_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.history_table.itemSelectionChanged.connect(self._history_selected)
+        self.call_stack.addWidget(self.history_table)
+        self._history_key = None
         op_layout.addWidget(self.call_stack, 4)
+        self.page_box = QWidget()
+        pages = QHBoxLayout(self.page_box)
+        pages.setContentsMargins(0, 0, 0, 0)
+        self.prev_page = QPushButton("Önceki")
+        self.next_page = QPushButton("Sonraki")
+        self.page_text = QLabel()
+        self.page_text.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        pages.addWidget(self.prev_page)
+        pages.addWidget(self.page_text, 1)
+        pages.addWidget(self.next_page)
+        self.pending_page = 0
+        self.pending_pages = 1
+        self.page_size = 100
+        self.prev_page.clicked.connect(lambda: self._change_page(-1))
+        self.next_page.clicked.connect(lambda: self._change_page(1))
+        self.page_box.hide()
+        op_layout.addWidget(self.page_box)
 
+        self.call_detail = QLabel()
+        self.call_detail.setWordWrap(True)
+        self.call_detail.setObjectName("mutedHint")
+        op_layout.addWidget(self.call_detail)
         # Alt: Katlanabilir Operasyon Kayıtları
         self.log_toggle_btn = QPushButton("▾ Operasyon Kayıtları")
         self.log_toggle_btn.setObjectName("flatToggle")
@@ -1651,7 +1973,9 @@ class ControlPanel(QWidget):
         self.event_log = QListWidget()
         self.event_log.setObjectName("eventLog")
         self.event_log.setAlternatingRowColors(True)
-        self.event_log.setMaximumHeight(165)
+        self.event_log.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.event_log.setWordWrap(True)
+        self.event_log.setMaximumHeight(105)
         op_layout.addWidget(self.event_log, 2)
 
         self.tabs.addTab(op_tab, "Operasyon")
@@ -1671,7 +1995,7 @@ class ControlPanel(QWidget):
         self.sort_combo = QComboBox()
         self.sort_combo.addItems(["Merge Sort (Kararlı)", "Heap Sort (Yerinde)"])
         self.dispatch_combo = QComboBox()
-        self.dispatch_combo.addItems(["0/1 Knapsack DP (Optimal)", "Greedy (Oran Sezgisel)"])
+        self.dispatch_combo.addItems(["Knapsack DP · Puan", "Greedy · Puan / ekip"])
         self.route_combo = QComboBox()
         self.route_combo.addItems(["A* (Haversine Sezgisel)", "Dijkstra (CSR + Min-Heap)"])
         algo_form.addRow("Öncelik Sıralaması", self.sort_combo)
@@ -1693,6 +2017,7 @@ class ControlPanel(QWidget):
         self.vehicle_table = QTableWidget(0, 5)
         self.vehicle_table.setHorizontalHeaderLabels(["Ekip", "Birim", "Durum", "Kalan", "Görev"])
         self.vehicle_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.vehicle_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
         self.vehicle_table.verticalHeader().setVisible(False)
         self.vehicle_table.verticalHeader().setDefaultSectionSize(31)
         self.vehicle_table.setAlternatingRowColors(True)
@@ -1700,9 +2025,24 @@ class ControlPanel(QWidget):
         self.vehicle_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         teams_layout.addWidget(self.vehicle_table, 1)
 
-        self.tabs.addTab(teams_tab, "Ekipler & Algoritma")
+        decision_card = QFrame()
+        decision_card.setObjectName("subtleCard")
+        decision_layout = QVBoxLayout(decision_card)
+        decision_layout.setContentsMargins(12, 9, 12, 9)
+        decision_layout.setSpacing(4)
+        decision_title = QLabel("Atama Kararı")
+        decision_title.setObjectName("sectionTitle")
+        self.assignment_feedback = QLabel("Bir çağrı veya ekip seçin.")
+        self.assignment_feedback.setObjectName("mutedHint")
+        self.assignment_feedback.setWordWrap(True)
+        self.assignment_feedback.setMinimumHeight(38)
+        decision_layout.addWidget(decision_title)
+        decision_layout.addWidget(self.assignment_feedback)
+        teams_layout.addWidget(decision_card)
 
-        # ---------- Sekme 3: Analiz & A/B Kriz ----------
+        self.tabs.addTab(teams_tab, "Ekipler ve algoritmalar")
+
+        # ---------- Sekme 3: Analiz ----------
         analiz_tab = QWidget()
         analiz_layout = QVBoxLayout(analiz_tab)
         analiz_layout.setContentsMargins(12, 12, 12, 12)
@@ -1710,11 +2050,11 @@ class ControlPanel(QWidget):
 
         mode_row = QHBoxLayout()
         mode_row.setSpacing(6)
-        self.btn_mode_ab = QPushButton("Kriz A/B Kıyaslama")
+        self.btn_mode_ab = QPushButton("Kriz karşılaştırması")
         self.btn_mode_ab.setCheckable(True)
         self.btn_mode_ab.setChecked(True)
         self.btn_mode_ab.setObjectName("segmentButton")
-        self.btn_mode_bench = QPushButton("C11 Benchmark Grafikleri")
+        self.btn_mode_bench = QPushButton("Performans")
         self.btn_mode_bench.setCheckable(True)
         self.btn_mode_bench.setObjectName("segmentButton")
         mode_row.addWidget(self.btn_mode_ab, 1)
@@ -1723,7 +2063,7 @@ class ControlPanel(QWidget):
 
         self.analysis_stack = QStackedWidget()
 
-        # --- Sayfa 3A: Kriz A/B Kıyaslama Karnesi ---
+        # --- Sayfa 3A: Kriz karşılaştırması Karnesi ---
         ab_page = QWidget()
         ab_v = QVBoxLayout(ab_page)
         ab_v.setContentsMargins(0, 4, 0, 0)
@@ -1734,43 +2074,58 @@ class ControlPanel(QWidget):
         self.ab_scenario_combo = QComboBox()
         for key, spec in SCENARIO_CATALOG.items():
             self.ab_scenario_combo.addItem(spec["title"], key)
-        self.ab_run_button = QPushButton("A/B Kıyaslamayı Çalıştır")
+        self.ab_mode = QComboBox()
+        self.ab_mode.addItems(list(AB_MODES))
+        self.ab_mode.setMinimumContentsLength(9)
+        self.ab_mode.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+        self.ab_mode.setToolTip("Tüm grup: Greedy / Dijkstra / Heap ile Knapsack / A* / Merge")
+        ab_ctrl.addWidget(self.ab_mode)
+        self.ab_run_button = QPushButton("Karşılaştır")
         self.ab_run_button.setObjectName("primaryButton")
         ab_ctrl.addWidget(self.ab_scenario_combo, 3)
-        ab_ctrl.addWidget(self.ab_run_button, 2)
+        ab_ctrl.addWidget(self.ab_run_button)
         ab_v.addLayout(ab_ctrl)
 
-        self.ab_feedback = QLabel(
-            "Aynı afet tohumunda (seed=2026) Grup A (Greedy + Dijkstra + Heap) ile "
-            "Grup B (Knapsack DP + A* + Merge) performansını yan yana karşılaştırır."
-        )
+        self.ab_feedback = QLabel("60 dakikalık senaryoyu iki yöntemle karşılaştırın.")
         self.ab_feedback.setObjectName("mutedHint")
         self.ab_feedback.setWordWrap(True)
         ab_v.addWidget(self.ab_feedback)
 
+        self.ab_preview = QLabel()
+        self.ab_preview.setObjectName("summaryMethods")
+        self.ab_preview.setWordWrap(True)
+        ab_v.addWidget(self.ab_preview)
+        self.ab_mode.currentTextChanged.connect(self._preview_ab)
+        self.ab_scenario_combo.currentIndexChanged.connect(self._preview_ab)
         self.ab_progress = QProgressBar()
         self.ab_progress.setRange(0, 100)
         self.ab_progress.setVisible(False)
         ab_v.addWidget(self.ab_progress)
 
-        self.ab_table = QTableWidget(5, 4)
-        self.ab_table.setHorizontalHeaderLabels(["Ölçüt", "Grup A (Sezgisel)", "Grup B (Optimal)", "Fark"])
+        self.ab_table = QTableWidget(0, 4)
+        self.ab_table.setHorizontalHeaderLabels(["Ölçüt", "A", "B", "Fark"])
         self.ab_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.ab_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         self.ab_table.verticalHeader().setVisible(False)
         self.ab_table.verticalHeader().setDefaultSectionSize(30)
         self.ab_table.setAlternatingRowColors(True)
         self.ab_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        self.ab_table.setFixedHeight(185)
-        ab_v.addWidget(self.ab_table)
+        self.ab_table.setMinimumHeight(156)
+        self.ab_table.setMaximumHeight(228)
+        self.ab_table.hide()
+        ab_v.addWidget(self.ab_table, 1)
 
         self.ab_figure = Figure(figsize=(5.6, 3.2))
         self.ab_canvas = FigureCanvasQTAgg(self.ab_figure)
-        self.ab_canvas.setMinimumHeight(210)
+        self.ab_canvas.setMinimumHeight(165)
+        self.ab_canvas.hide()
         ab_v.addWidget(self.ab_canvas, 1)
+        ab_v.addStretch(0)
         ax_ab0 = self.ab_figure.add_subplot(111)
         ax_ab0.axis("off")
 
         self.analysis_stack.addWidget(ab_page)
+        self._preview_ab()
 
         # --- Sayfa 3B: 4'lü C11 Feminen Pastel Benchmark ---
         bench_page = QWidget()
@@ -1781,19 +2136,20 @@ class ControlPanel(QWidget):
         b_ctrl = QHBoxLayout()
         b_ctrl.setSpacing(7)
         self.bench_suite_combo = QComboBox()
-        self.bench_suite_combo.addItem("1. Sıralama: Merge Sort vs. Heap Sort", "sort")
-        self.bench_suite_combo.addItem("2. Rota: Dijkstra vs. A* (Merkez Ankara)", "route")
-        self.bench_suite_combo.addItem("3. Atama: Greedy vs. 0/1 Knapsack DP", "dispatch")
-        self.bench_suite_combo.addItem("4. Arama: Linear Search vs. Binary Search", "search")
+        self.bench_suite_combo.addItem("Sıralama · Merge / Heap", "sort")
+        self.bench_suite_combo.addItem("Rota · Dijkstra / A*", "route")
+        self.bench_suite_combo.addItem("Atama · Greedy / Knapsack", "dispatch")
+        self.bench_suite_combo.addItem("Arama · Doğrusal / İkili", "search")
         self.bench_button = QPushButton("Analizi Çalıştır")
         self.bench_button.setObjectName("primaryButton")
         b_ctrl.addWidget(self.bench_suite_combo, 3)
         b_ctrl.addWidget(self.bench_button, 2)
         bench_v.addLayout(b_ctrl)
 
-        self.benchmark_feedback = QLabel("C11 çekirdeğindeki 4 algoritma çiftinin süre, bellek ve adım analizleri.")
+        self.benchmark_feedback = QLabel("")
         self.benchmark_feedback.setObjectName("mutedHint")
         self.benchmark_feedback.setWordWrap(True)
+        self.benchmark_feedback.hide()
         bench_v.addWidget(self.benchmark_feedback)
 
         self.progress = QProgressBar()
@@ -1814,8 +2170,76 @@ class ControlPanel(QWidget):
 
         self.analysis_stack.addWidget(bench_page)
         analiz_layout.addWidget(self.analysis_stack, 1)
-        self.tabs.addTab(analiz_tab, "Analiz & A/B Kriz")
+        self.tabs.addTab(analiz_tab, "Analiz")
 
+        self.results_tab = QWidget()
+        summary = QVBoxLayout(self.results_tab)
+        summary.setContentsMargins(16, 16, 16, 14)
+        summary.setSpacing(12)
+        self.results_title = QLabel()
+        self.results_title.setObjectName("summaryTitle")
+        summary.addWidget(self.results_title)
+        overview = QFrame()
+        overview.setObjectName("subtleCard")
+        block = QVBoxLayout(overview)
+        block.setContentsMargins(14, 12, 14, 12)
+        self.completion_label = QLabel()
+        self.completion_label.setObjectName("summaryValue")
+        block.addWidget(self.completion_label)
+        self.completion_bar = QProgressBar()
+        self.completion_bar.setTextVisible(False)
+        self.completion_bar.setFixedHeight(8)
+        block.addWidget(self.completion_bar)
+        summary.addWidget(overview)
+        cards = QGridLayout()
+        cards.setSpacing(8)
+        self.result_values = {}
+        for i, (key, title) in enumerate([
+            ("aktif", "Aktif çağrı"), ("bekleyen", "Bekleyen çağrı"),
+            ("kritik", "Kritik bekleyen"), ("musait", "Müsait ekip"),
+            ("bekleme", "Ort. atama süresi"), ("varis", "Ort. varış süresi"),
+        ]):
+            card = QFrame()
+            card.setObjectName("subtleCard")
+            column = QVBoxLayout(card)
+            column.setContentsMargins(12, 8, 12, 8)
+            column.setSpacing(3)
+            caption = QLabel(title)
+            caption.setObjectName("mutedHint")
+            column.addWidget(caption)
+            value = QLabel()
+            value.setObjectName("summaryValue")
+            column.addWidget(value)
+            self.result_values[key] = value
+            cards.addWidget(card, i // 2, i % 2)
+        summary.addLayout(cards)
+        self.result_methods = QLabel()
+        self.result_methods.setWordWrap(True)
+        self.result_methods.setObjectName("summaryMethods")
+        summary.addWidget(self.result_methods)
+        self.blocked_info = QLabel()
+        self.blocked_info.setWordWrap(True)
+        self.blocked_info.setObjectName("mutedHint")
+        summary.addWidget(self.blocked_info)
+        self.resume_roads = QPushButton("Yolları aç ve sürdür")
+        self.resume_roads.clicked.connect(self._resume_with_open_roads)
+        summary.addWidget(self.resume_roads)
+        summary.addStretch()
+        self.replay_button = QPushButton("Tekrar oynat")
+        self.replay_button.setToolTip("Aynı olayları seçili algoritmalarla baştan yürüt")
+        self.replay_button.clicked.connect(self.replay_run)
+        self.replay_button.setObjectName("primaryButton")
+        result_actions = QHBoxLayout()
+        self.metric_button = QPushButton("Algoritma ölçümleri")
+        self.metric_button.clicked.connect(self._route_details)
+        result_actions.addWidget(self.metric_button)
+        result_actions.addWidget(self.replay_button)
+        summary.addLayout(result_actions)
+        self.tabs.addTab(self.results_tab, "Sonuç")
+        self.export_plot = QPushButton("Grafiği kaydet")
+        self.export_plot.clicked.connect(self.export_chart)
+        self.export_plot.hide()
+        analiz_layout.addWidget(self.export_plot)
         self.splitter.addWidget(self.right_panel)
         self.splitter.setCollapsible(0, False)
         self.splitter.setCollapsible(1, True)
@@ -1861,13 +2285,69 @@ class ControlPanel(QWidget):
         self.bench_button.clicked.connect(self.run_benchmark)
 
     # ==================== YERLEŞİM & TEMA ====================
+    def _change_page(self, delta):
+        self.map_widget.selected_call_id = None
+        self.map_widget.selected_vehicle_id = None
+        self.pending_page += delta
+        self._sync_ui()
+        self.pending_table.scrollToTop()
+
+    def _filter_critical(self, enabled):
+        self.pending_page = 0
+        self.map_widget.selected_call_id = None
+        self.map_widget.selected_vehicle_id = None
+        self.pending_table.clearSelection()
+        self.active_table.clearSelection()
+        if enabled and any(c["oncelik"] == 5 for c in self.engine.pending):
+            self._switch_call_view(1)
+        self._sync_ui()
+
     def _switch_call_view(self, index: int):
         self.call_stack.setCurrentIndex(index)
+        self.page_box.setVisible(index == 1 and self.pending_pages > 1)
         self.btn_view_active.setChecked(index == 0)
         self.btn_view_pending.setChecked(index == 1)
+        self.history_button.setChecked(index == 2)
+        self._update_assignment_explanation()
+
+    def _history_selected(self):
+        item = self.history_table.item(self.history_table.currentRow(), 0)
+        if item:
+            record = self.engine.completed[item.data(Qt.ItemDataRole.UserRole)]
+            self.map_widget.selected_call_id = record["call"]["id"]
+            self.map_widget.selected_vehicle_id = None
+            self.map_widget.focus_node(record["call"]["node_id"])
+            self._update_assignment_explanation()
+
+    def _update_history(self):
+        critical = self.critical_filter.isChecked()
+        key = (len(self.engine.completed), critical)
+        if self._history_key == key:
+            return
+        append = (self._history_key is not None and critical == self._history_key[1]
+                  and self._history_key[0] <= key[0])
+        start = self._history_key[0] if append else 0
+        self._history_key = key
+        records = [(i, r) for i, r in enumerate(self.engine.completed[start:], start)
+                   if not critical or r["call"]["oncelik"] == 5]
+        table = self.history_table
+        offset = table.rowCount() if append else 0
+        self.history_button.setText(f"Geçmiş ({offset + len(records)})")
+        table.blockSignals(True)
+        table.setRowCount(offset + len(records))
+        for row, (i, record) in enumerate(records, offset):
+            c = record["call"]
+            for col, text in enumerate([f"#{c['id']}", TUR_ADLARI[c["tur"]], str(c["oncelik"]),
+                                        str(len(record["arac_ids"])), f"{record['tamamlanma_tick']} dk"]):
+                item = QTableWidgetItem(text)
+                item.setData(Qt.ItemDataRole.UserRole, i)
+                item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                table.setItem(row, col, item)
+        table.blockSignals(False)
 
     def _switch_analysis_mode(self, index: int):
         self.analysis_stack.setCurrentIndex(index)
+        self.export_plot.setVisible(bool(self._last_ab_report if index == 0 else self._last_benchmark_payload))
         self.btn_mode_ab.setChecked(index == 0)
         self.btn_mode_bench.setChecked(index == 1)
 
@@ -1916,7 +2396,10 @@ class ControlPanel(QWidget):
             #pillValue {{ background:transparent; color:{c['text']}; font-size:12.5px; font-weight:700; }}
             #brandHeading {{ background:transparent; color:{c['text']}; font-size:14px; font-weight:800; letter-spacing:0.4px; }}
             #sectionTitle {{ color:{c['text']}; font-size:12.5px; font-weight:700; background:transparent; }}
-            #mutedHint {{ color:{c['muted']}; font-size:11.5px; background:transparent; }}
+            #summaryTitle {{ background:transparent; color:{c['text']}; font-size:16px; font-weight:700; }}
+            #summaryValue {{ background:transparent; color:{c['text']}; font-size:18px; font-weight:700; }}
+            #summaryMethods {{ background:transparent; color:{c['text']}; font-size:13px; }}
+            #mutedHint {{ color:{c['muted']}; font-size:12px; background:transparent; }}
             QFrame#subtleCard {{ background:{c['subtle_card']}; border:1px solid {c['border']}; border-radius:9px; }}
             QSplitter::handle {{ background:{c['border']}; border-radius:3px; }}
             QPushButton,QToolButton,QComboBox,QSpinBox,QLineEdit {{
@@ -1924,8 +2407,8 @@ class ControlPanel(QWidget):
                 border:1px solid {c['border']}; border-radius:7px; min-height:24px;
             }}
             QPushButton:hover,QToolButton:hover {{ background:{c['header']}; }}
-            QPushButton#primaryButton {{ background:{c['accent']}; border-color:{c['accent']}; color:#FFFFFF; font-weight:700; }}
-            QPushButton#primaryButton:hover {{ background:{c['accent_hover']}; border-color:{c['accent_hover']}; }}
+            QPushButton#primaryButton {{ background:#7051B5; border-color:#7051B5; color:#FFFFFF; font-weight:700; }}
+            QPushButton#primaryButton:hover {{ background:#5B409B; border-color:#5B409B; }}
             QPushButton#segmentButton {{ background:{c['subtle_card']}; color:{c['muted']}; font-weight:600; }}
             QPushButton#segmentButton:checked {{ background:{c['selection']}; color:{c['text']}; border-color:{c['accent']}; font-weight:700; }}
             QPushButton#flatToggle {{ background:transparent; border:0; text-align:left; font-weight:700; color:{c['muted']}; padding:2px 4px; min-height:18px; }}
@@ -1937,11 +2420,12 @@ class ControlPanel(QWidget):
                 gridline-color:{c['grid']}; border:1px solid {c['border']}; border-radius:8px;
                 selection-background-color:{c['selection']}; selection-color:{c['text']};
             }}
-            QTableWidget::item {{ padding:4px; }}
-            QListWidget#eventLog::item {{ padding:4px 7px; font-size:11.5px; }}
+            QTableWidget {{ font-size:13px; }}
+            QTableWidget::item {{ padding:3px; }}
+            QListWidget#eventLog::item {{ padding:4px 7px; font-size:12px; }}
             QHeaderView::section {{
                 background:{c['header']}; color:{c['text']}; padding:6px 5px;
-                border:0; border-bottom:1px solid {c['border']}; font-weight:700; font-size:11.5px;
+                border:0; border-bottom:1px solid {c['border']}; font-weight:700; font-size:12px;
             }}
             QTabWidget::pane {{ border:1px solid {c['border']}; border-radius:10px; top:-1px; background:{c['panel']}; }}
             QTabBar::tab {{
@@ -1968,18 +2452,154 @@ class ControlPanel(QWidget):
         self._sync_ui()
 
     # ==================== AFET SENARYOLARI & DİNAMİK TRAFİK ====================
+    def _update_summary(self, st, pending):
+        total, done = st["toplam_ihbar"], st["tamamlanan"]
+        title = "Operasyon tamamlandı" if done and self.engine.is_idle() else "Operasyon özeti"
+        if st["ilerleme_yok"]:
+            title = "İlerleme durdu"
+        self.resume_roads.setVisible(bool(st["ilerleme_yok"] and self.engine.road_modifiers
+                                           and self._replay_until is None))
+        self.blocked_info.setText(
+            f"Rotasız çağrı {st['ulasilamayan']}   ·   Gidişte bekleyen {st['yol_bekleyen'] - st['donus_bekleyen']}"
+            f"   ·   Dönüşte bekleyen {st['donus_bekleyen']}"
+        )
+        self.results_title.setText(f"{title}  ·  {st['tick']} dk")
+        percent = 100 * done / total if total else 0
+        ratio = f"{percent:.1f}".replace(".", ",")
+        self.completion_label.setText(f"{done} / {total} çağrı tamamlandı   ·   %{ratio}"
+                                      if total else "Henüz çağrı yok")
+        self.completion_bar.setValue(int(percent))
+        values = self.result_values
+        values["aktif"].setText(str(st["aktif"]))
+        values["bekleyen"].setText(str(st["bekleyen"]))
+        values["musait"].setText(f"{st['musait_arac']} / {st['arac_sayisi']}")
+        critical = sum(c["oncelik"] == 5 for c in pending)
+        values["kritik"].setText(str(critical))
+        warning = "#B42342" if self.theme == "light" else "#FF92A2"
+        values["kritik"].setStyleSheet(f"color:{warning}" if critical else "")
+        for key, count, metric in (("bekleme", "atanan", "ortalama_bekleme_dk"),
+                                   ("varis", "varan", "ortalama_varis_dk")):
+            values[key].setText(f"{st[metric]:.1f} dk".replace(".", ",") if st[count] else "—")
+        names = {"merge": "Merge Sort", "heap": "Heap Sort", "knapsack": "Knapsack DP",
+                 "greedy": "Greedy", "astar": "A*", "dijkstra": "Dijkstra"}
+        def measured_methods(stats):
+            used = list(dict.fromkeys(row["method"] for row in stats["method_metrics"]
+                                      if row["purpose"] != "bulk" and row["runs"]))
+            return " · ".join(names[k] for k in used) or "Henüz ölçüm yok"
+
+        methods = measured_methods(st)
+        visited = f"{st['toplam_taranan_dugum']:,}".replace(",", ".")
+        comparison = ""
+        if self._baseline and self._baseline["tick"] == st["tick"]:
+            old = self._baseline
+            diff = st["tamamlanan"] - old["tamamlanan"]
+            before = measured_methods(old)
+            comparison = f"\nÖnceki tur ({before})   ·   Biten farkı {diff:+d}"
+        metrics = st["route_metrics"]
+        main = metrics["mission"]["nodes"]
+        self.result_methods.setText(f"{methods}\nGörev taraması {main:,}   ·   Toplam {visited}{comparison}")
+        self.metric_button.setToolTip(f"Tüm rota hesapları · {visited} kavşak")
+
+    def _route_details(self):
+        dialog = QDialog(self)
+        rows = self.engine.get_stats()["method_metrics"]
+        dialog.setWindowTitle("Algoritma ölçümleri · Mevcut operasyon")
+        layout = QVBoxLayout(dialog)
+        table = QTableWidget(len(rows), 6)
+        table.verticalHeader().hide()
+        table.setHorizontalHeaderLabels(["Yöntem", "İşlem", "Hesap", "Önbellek", "Kavşak", "Süre (ms)"])
+        table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        methods = {"astar": "A*", "dijkstra": "Dijkstra", "knapsack": "Knapsack DP",
+                   "greedy": "Greedy", "merge": "Merge Sort", "heap": "Heap Sort"}
+        purposes = {"bulk": "Toplu uygunluk", "candidate": "Aday ekip", "mission": "Görev ve dönüş",
+                    "reroute": "Yeniden rota", "sort": "Sıralama", "dispatch": "Seçim"}
+        for i, row in enumerate(rows):
+            route = row["purpose"] in self.engine.route_metrics
+            values = [methods[row["method"]], purposes[row["purpose"]], row["runs"],
+                      row["hits"] if route else "—", row["nodes"] if route else "—", f"{row['ms']:.3f}"]
+            for j, val in enumerate(values):
+                table.setItem(i, j, QTableWidgetItem(str(val)))
+        table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        layout.addWidget(table)
+        dialog.resize(820, 400)
+        dialog.exec()
+
+    def export_chart(self):
+        ab = self.analysis_stack.currentIndex() == 0
+        if not (self._last_ab_report if ab else self._last_benchmark_payload):
+            if ab:
+                self.ab_feedback.setText("Önce karşılaştırmayı çalıştırın.")
+            else:
+                self.benchmark_feedback.show()
+                self.benchmark_feedback.setText("Önce analizi çalıştırın.")
+            return
+        figure = self.ab_figure if ab else self.figure
+        path, _ = QFileDialog.getSaveFileName(self, "Grafiği kaydet", "grafik.png", "PNG (*.png)")
+        if path:
+            try:
+                figure.savefig(path, dpi=200, bbox_inches="tight", format="png")
+            except (ValueError, OSError) as exc:
+                QMessageBox.warning(self, "Kaydedilemedi", str(exc))
+
+    def _record_input(self, action, *args):
+        self._baseline = None
+        if self._replay_until is not None:
+            self._timeline = {t: events for t, events in self._timeline.items() if t <= self.engine.now}
+            self._replay_until = None
+        self._timeline.setdefault(self.engine.now, []).append((action, args))
+
+    def _play_inputs(self):
+        for action, args in self._timeline.get(self.engine.now, []):
+            if action == "call":
+                call = self.engine.add_call(*args)
+                self._call_meta[call["id"]] = call
+                self.engine._prioritize()
+            elif action == "batch":
+                for c in self.engine.add_random_calls(3):
+                    self._call_meta[c["id"]] = c
+                self.engine._prioritize()
+            elif action == "road":
+                self.engine.apply_corridor_modifier(args[0], multiplier=args[1], max_segments=4, phase=args[2])
+            elif action == "clear_roads":
+                self.engine.clear_road_modifiers(args[0])
+            else:
+                self.engine.clear_road_modifiers()
+                key = args[0]
+                self.scenario_combo.blockSignals(True)
+                self.scenario_combo.setCurrentIndex(self.scenario_combo.findData(key))
+                self.scenario_combo.blockSignals(False)
+                if key != "normal":
+                    outcome = apply_scenario_to_engine(self.engine, key, seed=2026)
+                    for c in outcome["added_calls"]:
+                        self._call_meta[c["id"]] = c
+
+    def replay_run(self):
+        timeline = self._timeline
+        until = self._replay_until or self.engine.now
+        previous = self._last_tick_stats or self.engine.get_stats()
+        self.reset_simulation()
+        self._baseline = previous
+        self._timeline = timeline
+        self._replay_until = until or None
+        self._play_inputs()
+        self._sync_ui()
+        self.tabs.setCurrentIndex(0)
+        self.start_simulation()
+
     def _on_scenario_selected(self, index: int):
         if self.engine_error or index < 0:
             return
         key = self.scenario_combo.itemData(index)
         if key == "normal":
-            self.clear_all_road_modifiers()
+            self.reset_simulation()
+            self.tabs.setCurrentIndex(0)
             return
         self.load_disaster_scenario(str(key))
 
     def load_disaster_scenario(self, scenario_key: str):
-        self.pause_simulation()
-        self.engine.clear_road_modifiers()
+        self.reset_simulation(scenario_key=scenario_key)
+        self.tabs.setCurrentIndex(0)
+        self._record_input("scenario", scenario_key)
         outcome = apply_scenario_to_engine(self.engine, scenario_key, seed=2026)
         for c in outcome["added_calls"]:
             self._call_meta[c["id"]] = c
@@ -1994,30 +2614,41 @@ class ControlPanel(QWidget):
         )
         self._sync_ui()
 
+    def _resume_with_open_roads(self):
+        self.clear_all_road_modifiers()
+        self.tabs.setCurrentIndex(0)
+        self.start_simulation()
+
     def clear_all_road_modifiers(self):
-        cleared = self.engine.clear_road_modifiers()
+        phase = self.map_widget.tick_phase
+        self._record_input("clear_roads", phase)
+        cleared = self.engine.clear_road_modifiers(phase)
         if cleared:
             self._log(f"[dk {self.engine.now}] Tüm kapalı yollar ve trafik kısıtları kaldırıldı.")
         self._sync_ui()
 
     def on_map_node_clicked(self, node_id: int):
+        if self._tick_worker is not None:
+            self._log("Bu adım hesaplanıyor. Harita işlemi için adımın bitmesini bekleyin.")
+            return
         mode = self.map_widget.interaction_mode
         if mode == "call":
             self.add_map_call(node_id)
             return
 
         mult = 3.2 if mode == "traffic" else 0.0
-        pairs, rerouted = self.engine.apply_corridor_modifier(node_id, multiplier=mult, max_segments=4)
+        phase = self.map_widget.tick_phase
+        self._record_input("road", node_id, mult, phase)
+        pairs, rerouted = self.engine.apply_corridor_modifier(node_id, multiplier=mult, max_segments=4, phase=phase)
         street = self.map_widget.nodes[node_id].get("resolved_street") or f"Kavşak {node_id}"
         action_txt = "3.2x yoğun trafik" if mult > 0 else "trafiğe kapatıldı (⛔)"
         if pairs:
             self._log(f"[dk {self.engine.now}] {street}: {len(pairs)} yol parçası {action_txt}.")
         for rr in rerouted:
             code = self._vehicle_codes.get(rr["arac_id"], f"EKP-{rr['arac_id']}")
-            self._log(
-                f"[dk {self.engine.now}] CANLI RE-ROUTING: {code} kapalı/yoğun yol nedeniyle "
-                f"yeni rotaya saptı ({rr['eski_kalan_dk']} dk -> {rr['yeni_kalan_dk']} dk)."
-            )
+            remaining = rr["yeni_kalan_dk"]
+            status = "Açık yol bekliyor" if remaining is None else f"Yeni rota · {remaining} dk"
+            self._log(f"[dk {self.engine.now}] {code} · {status}")
         self._sync_ui()
 
     # ==================== C11 #ID ARAMA (LINEAR VS BINARY) ====================
@@ -2026,8 +2657,8 @@ class ControlPanel(QWidget):
         if not raw:
             self.search_feedback.setVisible(False)
             return
-        if not raw.isdigit():
-            self.search_feedback.setText("Lütfen geçerli bir tam sayı Çağrı #ID girin (ör. 5).")
+        if not raw.isascii() or not raw.isdecimal() or len(raw) > 10 or int(raw) > 2147483647:
+            self.search_feedback.setText("0 ile 2147483647 arasında bir çağrı numarası girin.")
             self.search_feedback.setVisible(True)
             return
 
@@ -2047,20 +2678,28 @@ class ControlPanel(QWidget):
             return
 
         call = res["call"]
+        if call["oncelik"] != 5:
+            self.critical_filter.setChecked(False)
         nid = int(call["node_id"])
         tur_name = TUR_ADLARI.get(int(call["tur"]), "")
+        self.map_widget.act_follow.setChecked(False)
+        self.map_widget.selected_vehicle_id = None
         self.map_widget.selected_call_id = target_id
+        self._sync_ui()
         self.map_widget.focus_node(nid, min_zoom=3.0)
         self.search_feedback.setText(
             f"✓ Çağrı #{target_id} ({tur_name}, Öncelik {call['oncelik']}) odaklandı  │  "
             f"C Linear: {res['linear_steps']} adım vs Binary: {res['binary_steps']} adım ({res['n']} kayıt)"
         )
-        # İlgili tabloda seç
-        active_ids = {int(c["id"]) for c in state["aktif_ihbarlar"]}
-        if target_id in active_ids:
-            self._switch_call_view(0)
-        else:
-            self._switch_call_view(1)
+        for index, table in enumerate((self.active_table, self.pending_table, self.history_table)):
+            matches = table.findItems(f"#{target_id}", Qt.MatchFlag.MatchExactly)
+            if matches:
+                self._switch_call_view(index)
+                table.setCurrentCell(matches[0].row(), 0)
+                table.selectRow(matches[0].row())
+                table.scrollToItem(matches[0])
+                break
+        self._update_assignment_explanation(state)
         self.map_widget.update()
 
     # ==================== AKICI ANİMASYON & SİMÜLASYON ====================
@@ -2084,11 +2723,14 @@ class ControlPanel(QWidget):
         self.engine.set_sort_algo(sort_key)
         self.engine.set_dispatch_algo(dispatch_key)
         self.engine.set_route_algo(route_key)
+        self._update_summary(self.engine.get_stats(), self.engine.pending)
         self._log(
             f"[dk {self.engine.now}] C11 algoritmaları: {sort_key.upper()} · {dispatch_key.upper()} · {route_key.upper()}"
         )
 
     def toggle_play_pause(self):
+        if self._tick_worker is not None and not self._is_running:
+            return
         if self.engine_error:
             return
         if self._is_running:
@@ -2099,7 +2741,7 @@ class ControlPanel(QWidget):
     def start_simulation(self):
         if self.engine_error:
             return
-        if not self.engine.pending and not self.engine._active:
+        if self.engine.is_idle() and self._replay_until is None:
             self.add_random_batch()
             if self.engine.now == 0:
                 self._execute_tick()
@@ -2119,14 +2761,20 @@ class ControlPanel(QWidget):
 
     def _on_animation_frame(self):
         now = time.perf_counter()
+        if self._tick_worker is not None:
+            return
         if self._is_running:
             dt_ms = max(0.0, (now - self._last_frame_ts) * 1000.0)
             self._last_frame_ts = now
             phase = self.map_widget.tick_phase + (dt_ms / float(self._tick_interval_ms))
-            while phase >= 1.0:
-                phase -= 1.0
+            # Uzun hesaplamalardan sonra adımlar birikip arayüzü kilitlemesin.
+            if phase >= 1.0 and self._is_running:
+                phase %= 1.0
+                if len(self.engine.pending) > 100:
+                    self._start_background_tick()
+                    return
                 self._execute_tick()
-            self.map_widget.tick_phase = phase
+            self.map_widget.tick_phase = phase if self._is_running else 0.0
             self.map_widget.update()
         elif self.map_widget.step_glide_active:
             elapsed_ms = (now - self._step_glide_start_ts) * 1000.0
@@ -2137,11 +2785,87 @@ class ControlPanel(QWidget):
                 self.map_widget.step_glide_active = False
                 self.anim_timer.stop()
 
+    def _open_trace(self):
+        trace = self.engine.last_decision
+        if not trace:
+            return
+        self.pause_simulation()
+        dialog = QDialog(self)
+        dialog.setWindowTitle(f"Karar adımları · {trace['tick']}. dakika")
+        dialog.resize(790, 480)
+        layout = QVBoxLayout(dialog)
+        heading = QLabel()
+        heading.setObjectName("summaryTitle")
+        layout.addWidget(heading)
+        ref = trace["reference"]
+        if ref:
+            gap = f"Fark %{ref['gap']:.2f}" if ref["gap"] is not None else f"Kritik {ref['actual'][0]} / {ref['best'][0]}"
+            layout.addWidget(QLabel(f"Bu turda atanan puan {ref['actual'][1]:.0f}   ·   "
+                                    f"Ulaşılabilir en iyi puan {ref['best'][1]:.0f}   ·   {gap}"))
+        table = QTableWidget(len(trace["calls"]), 5)
+        table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        table.setAlternatingRowColors(True)
+        table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        table.horizontalHeader().setStretchLastSection(True)
+        layout.addWidget(table)
+        footer = QHBoxLayout()
+        back, forward, close = QPushButton("Geri"), QPushButton("İleri"), QPushButton("Kapat")
+        footer.addWidget(back)
+        footer.addWidget(forward)
+        footer.addStretch()
+        footer.addWidget(close)
+        layout.addLayout(footer)
+        names = {"merge": "Merge Sort", "heap": "Heap Sort", "knapsack": "Knapsack DP",
+                 "greedy": "Greedy", "astar": "A*", "dijkstra": "Dijkstra"}
+        titles = ["Sıralama", "Kaynak seçimi", "Ekip ve rota"]
+        headers = [("Öncelik", "Bekleme", "Puan"), ("Puan", "Ekip ihtiyacı", "İlk seçim"),
+                   ("Atanan ekip", "Yol", "Diğer uygun ekipler")]
+        step = 0
+
+        def render(index):
+            nonlocal step
+            step = index
+            algo = names[trace[("sort", "dispatch", "route")[step]]]
+            heading.setText(f"{step + 1}/3   {titles[step]} · {algo}   ·   {trace['tick']}. dakika")
+            table.setHorizontalHeaderLabels(["Çağrı", "Tür", *headers[step]])
+            for row, call in enumerate(trace["calls"]):
+                cid = call["id"]
+                selected = trace["teams"].get(cid, [])
+                options = trace["candidates"].get(cid, [])
+                reason = trace["reasons"].get(cid, "Yedekten atandı")
+                if step == 0:
+                    fields = [call["oncelik"], f"{trace['tick'] - call['gelis_tick']} dk", f"{call['puan']:.0f}"]
+                elif step == 1:
+                    fields = [f"{call['puan']:.0f}", call["ekip_ihtiyaci"],
+                              "Seçildi" if cid in trace["chosen"] else reason]
+                else:
+                    alternatives = [f"{self._vehicle_codes[v]} ({t} dk)" for t, v in options if v not in selected]
+                    times = {v: t for t, v in options}
+                    fields = [", ".join(self._vehicle_codes[v] for v in selected) or "—",
+                              ", ".join(f"{times[vid]} dk" for vid in selected) or "—",
+                              ", ".join(alternatives[:2]) if selected else reason]
+                for col, value in enumerate([f"#{cid}", TUR_ADLARI[call["tur"]], *fields]):
+                    cell = QTableWidgetItem(str(value) or "—")
+                    cell.setToolTip(cell.text())
+                    table.setItem(row, col, cell)
+            back.setEnabled(step > 0)
+            forward.setEnabled(step < 2)
+
+        back.clicked.connect(lambda: render(step - 1))
+        forward.clicked.connect(lambda: render(step + 1))
+        close.clicked.connect(dialog.accept)
+        render(0)
+        dialog.exec()
+
     def step_simulation(self):
         if self.engine_error:
             return
         if self._is_running:
             self.pause_simulation()
+        if len(self.engine.pending) > 100:
+            self._start_background_tick()
+            return
         prev_positions = self.map_widget.snapshot_vehicle_positions()
         self.map_widget.tick_phase = 0.0
         self._execute_tick()
@@ -2153,20 +2877,76 @@ class ControlPanel(QWidget):
             if not self.anim_timer.isActive():
                 self.anim_timer.start()
 
-    def _execute_tick(self):
+    def _start_background_tick(self):
+        if self._tick_worker is not None:
+            return
+        self._tick_worker = TickWorker(self.engine, self)
+        self._tick_worker.finished.connect(self._finish_background_tick)
+        self._tick_inputs = (self.scenario_combo, self.reset_button, self.step_button,
+                             self.trace_button, self.tabs, self.map_widget.clear_roads_btn,
+                             self.theme_switch)
+        for widget in self._tick_inputs:
+            widget.setEnabled(False)
+        self.step_button.setText("Hesaplanıyor…")
+        # Harita son kopyayı gösterir. C rota tamponları yalnız işçiye aittir.
+        self.map_widget.comparison_graph = None
+        self._tick_worker.start()
+
+    def _finish_background_tick(self):
+        worker = self._tick_worker
+        self._tick_worker = None
+        self.map_widget.comparison_graph = self.engine.csr_graph
+        self.map_widget.tick_phase = 0.0
+        for widget in self._tick_inputs:
+            widget.setEnabled(True)
+        self.step_button.setText("+1 Dk")
+        worker.deleteLater()
+        if worker.error:
+            self.pause_simulation()
+            self._log(f"Simülasyon adımı başarısız · {worker.error}")
+        else:
+            self._execute_tick(worker.events)
+        self._last_frame_ts = time.perf_counter()
+
+    def closeEvent(self, event):
+        for worker in (self._tick_worker, self.worker, self.ab_worker):
+            if worker and worker.isRunning():
+                worker.wait()
+        super().closeEvent(event)
+
+    def _execute_tick(self, new_events=None):
         try:
-            new_events = self.engine.tick()
+            if new_events is None:
+                new_events = self.engine.tick()
+            self._last_tick_stats = self.engine.get_stats()
             self._record_events(new_events)
+            if self._replay_until is not None:
+                self._play_inputs()
+                finished = self.engine.now >= self._replay_until
+            else:
+                finished = self.engine.get_stats()["ilerleme_yok"] or (
+                    bool(self.engine.completed) and self.engine.is_idle()
+                )
+            if finished:
+                self._replay_until = None
+                self.pause_simulation()
+                self.tabs.setCurrentWidget(self.results_tab)
             self._sync_ui()
             self.calls_sorted.emit(list(self.engine.pending))
         except Exception as exc:
             self.pause_simulation()
             self._log(f"[Sistem Hatası] Simülasyon adımı başarısız: {exc}")
 
-    def reset_simulation(self):
+    def reset_simulation(self, *, scenario_key="normal"):
         self.pause_simulation()
+        self.critical_filter.setChecked(False)
+        self.pending_page = 0
+        self._last_tick_stats = None
+        self._baseline = None
+        self._timeline = {}
+        self._replay_until = None
         self.scenario_combo.blockSignals(True)
-        self.scenario_combo.setCurrentIndex(0)
+        self.scenario_combo.setCurrentIndex(self.scenario_combo.findData(scenario_key))
         self.scenario_combo.blockSignals(False)
 
         sort_key = "merge" if self.sort_combo.currentIndex() == 0 else "heap"
@@ -2175,6 +2955,11 @@ class ControlPanel(QWidget):
         self.engine = self._create_engine(sort_key, dispatch_key, route_key)
         self._build_vehicle_codes()
         self._call_meta.clear()
+        self._history_key = None
+        self._last_location = None
+        self.map_widget.act_follow.setChecked(False)
+        self._switch_call_view(0)
+        self.search_input.clear()
         self.map_widget.vehicle_codes = self._vehicle_codes
         self.map_widget.selected_call_id = None
         self.map_widget.selected_vehicle_id = None
@@ -2182,6 +2967,9 @@ class ControlPanel(QWidget):
         self.map_widget.last_clicked_node_id = None
         self.map_widget.tick_phase = 0.0
         self.map_widget.step_glide_active = False
+        self.map_widget._scan_key = None
+        self.map_widget._last_rendered_world_pos.clear()
+        self.map_widget._last_rendered_pos.clear()
         self.map_widget.reset_camera()
         self.search_feedback.setVisible(False)
         self.event_log.clear()
@@ -2191,6 +2979,7 @@ class ControlPanel(QWidget):
     def add_random_batch(self):
         if len(self.engine.pending) >= MAX_CALL_COUNT:
             return
+        self._record_input("batch")
         added = self.engine.add_random_calls(3)
         for c in added:
             self._call_meta[c["id"]] = c
@@ -2203,10 +2992,16 @@ class ControlPanel(QWidget):
             return
         tur = self.call_type_combo.currentIndex()
         prio = self.priority_spin.value()
-        call = self.engine.add_call(node_id, tur, prio)
+        if prio < 5:
+            self.critical_filter.setChecked(False)
+        demand = self.demand_spin.value()
+        self._record_input("call", node_id, tur, prio, demand)
+        call = self.engine.add_call(node_id, tur, prio, demand)
         self._call_meta[call["id"]] = call
         self.engine._prioritize()
+        self.map_widget.selected_vehicle_id = None
         self.map_widget.selected_call_id = call["id"]
+        self._switch_call_view(1)
         street = ""
         if 0 <= node_id < len(self.map_widget.nodes):
             street = self.map_widget.nodes[node_id].get("resolved_street", "")
@@ -2232,7 +3027,7 @@ class ControlPanel(QWidget):
                 self._log(f"[dk {t}] Çağrı #{cid} ({call_tur}) -> {code} yönlendirildi ({route_label}, {eta} dk).")
             elif yeni == MUDAHALEDE and cid is not None:
                 dur = v.toplam_sure if v is not None else 0
-                self._log(f"[dk {t}] {code} olay yerinde; Çağrı #{cid} müdahalesi başladı ({dur} dk).")
+                self._log(f"[dk {t}] {code} olay yerinde · Çağrı #{cid} · Müdahale {dur} dk.")
             elif yeni == DONUSTE and cid is not None:
                 dur = v.toplam_sure if v is not None else 0
                 self._log(f"[dk {t}] {code} Çağrı #{cid} görevini tamamladı; merkeze dönüyor ({dur} dk).")
@@ -2248,16 +3043,33 @@ class ControlPanel(QWidget):
         vehicles = state["araclar"]
         now_tick = state["tick"]
 
+        self.trace_button.setEnabled(self.engine.last_decision is not None)
+        self.replay_button.setEnabled(bool(self._timeline))
+        self._update_summary(stats, pending)
         self.card_clock.set_value(f"{now_tick} dk")
         self.card_pending.set_value(str(stats["bekleyen"]))
+        critical = sum(c["oncelik"] == 5 for c in pending)
+        self.card_critical.set_value(str(critical))
+        self.card_critical.value_label.setStyleSheet(
+            ("color:#FB7185" if self.theme == "dark" else "color:#BE123C") if critical else "")
+        if self.critical_filter.isChecked():
+            pending = [c for c in pending if c["oncelik"] == 5]
+            active = [c for c in active if c["oncelik"] == 5]
+        hidden = stats["bekleyen"] + stats["aktif"] - len(active) - len(pending)
+        self.critical_filter.setText(f"Kritik · {hidden} gizli" if hidden else "Yalnız kritik")
+        self.critical_filter.setToolTip("Bekleyen ve aktif çağrılarda önceliği 5 olanları göster")
         self.card_active.set_value(str(stats["aktif"]))
         self.card_done.set_value(str(stats["tamamlanan"]))
         self.card_teams.set_value(f"{stats['musait_arac']}/{stats['arac_sayisi']}")
 
         self.map_widget.now_tick = now_tick
+        self.map_widget._cluster_key = None
         self.map_widget.call_records = pending + active
         self.map_widget.vehicles = vehicles
+        self.map_widget.follow_team()
+        self.map_widget.comparison_graph = self.engine.csr_graph
         self.map_widget.road_modifiers = state.get("yol_durumlari", [])
+        self.map_widget.road_signature = tuple(self.engine.road_modifiers.items())
         self.map_widget.disaster_zones = state.get("afet_bolgeleri", [])
         has_roads = bool(self.map_widget.road_modifiers)
         if self.map_widget.clear_roads_btn.isVisible() != has_roads:
@@ -2265,35 +3077,137 @@ class ControlPanel(QWidget):
             self.map_widget._position_floating_bar()
         self.map_widget.update()
 
-        self.btn_view_active.setText(f"Aktif Müdahaleler ({len(active)})")
-        self.btn_view_pending.setText(f"Atama Bekleyen ({len(pending)})")
-        self._show_active_calls(active, vehicles)
-        self._show_pending_calls(pending, now_tick)
+        self._update_history()
+        self.btn_view_active.setText(f"Aktif ({len(active)})")
+        self.btn_view_pending.setText(f"Bekleyen ({len(pending)})")
+        cid = self.map_widget.selected_call_id
+        pending_row = next((i for i, c in enumerate(pending) if c["id"] == cid), None) if cid is not None else None
+        self.pending_pages = max(1, math.ceil(len(pending) / self.page_size))
+        if pending_row is not None:
+            self.pending_page = pending_row // self.page_size
+        self.pending_page = max(0, min(self.pending_page, self.pending_pages - 1))
+        start = self.pending_page * self.page_size
+        self.page_text.setText(f"{self.pending_page + 1} / {self.pending_pages}")
+        self.prev_page.setEnabled(self.pending_page > 0)
+        self.next_page.setEnabled(self.pending_page + 1 < self.pending_pages)
+        self.page_box.setVisible(self.call_stack.currentIndex() == 1 and self.pending_pages > 1)
+        tables = (self.active_table, self.pending_table, self.history_table)
+        for table in tables:
+            table.blockSignals(True)
+        try:
+            self._show_active_calls(active, vehicles)
+            self._show_pending_calls(pending[start:start + self.page_size], now_tick)
+            for index, table in enumerate(tables):
+                hits = table.findItems(f"#{cid}", Qt.MatchFlag.MatchExactly) if cid is not None else []
+                if hits:
+                    if self.call_stack.currentIndex() != index and getattr(self, "_last_location", None) != (cid, index):
+                        self._switch_call_view(index)
+                    self._last_location = (cid, index)
+                    row = hits[0].row()
+                    table.setCurrentCell(row, 0)
+                    table.selectRow(row)
+                    if index == 0:
+                        self.map_widget.selected_vehicle_id = hits[0].data(Qt.ItemDataRole.UserRole)[1]
+                    elif index == 2:
+                        self.map_widget.selected_vehicle_id = None
+                else:
+                    table.clearSelection()
+        finally:
+            for table in tables:
+                table.blockSignals(False)
         self._show_vehicles(vehicles)
+        self._update_assignment_explanation(state)
+
+    def _decision_text(self, message):
+        self.assignment_feedback.setText(message)
+        self.call_detail.setText(message)
+        self.call_detail.setVisible(message != "Bir çağrı veya ekip seçin.")
+
+    def _update_assignment_explanation(self, state: dict | None = None):
+        state = state or self.engine.get_state()
+        call_id = self.map_widget.selected_call_id
+        vehicle_id = self.map_widget.selected_vehicle_id
+        active = state["aktif_ihbarlar"]
+        pending = state["bekleyen_ihbarlar"]
+        vehicles = {int(v["id"]): v for v in state["araclar"]}
+
+        if call_id is None and vehicle_id in vehicles:
+            call_id = vehicles[vehicle_id].get("atanan_ihbar_id")
+        if call_id is not None:
+            active_call = next((c for c in active if int(c["id"]) == int(call_id)), None)
+            if active_call is not None:
+                vid = vehicle_id if vehicle_id in active_call["arac_ids"] else int(active_call["arac_id"])
+                vehicle = vehicles.get(vid, {})
+                team = ", ".join(self._vehicle_codes[i] for i in active_call["arac_ids"])
+                eta = int(vehicle.get("kalan_sure", 0))
+                route = "A*" if active_call["rota_yontemi"] == "astar" else "Dijkstra"
+                stage = "Müdahale" if vehicle.get("durum") == MUDAHALEDE else "Varış"
+                status = "Yol kapalı" if vehicle.get("rota_bekliyor") else f"{stage} · {eta} dk"
+                if active_call["varis_tick"] is None and len(active_call["arac_ids"]) > 1:
+                    group = [vehicles[i] for i in active_call["arac_ids"]]
+                    remaining = max((v["kalan_sure"] for v in group if v["durum"] == YOLDA), default=0)
+                    status = "Yol kapalı" if any(v["rota_bekliyor"] for v in group) else f"Son ekip · {remaining} dk"
+                self._decision_text(
+                    f"#{call_id} → {team}   |   {status}\n"
+                    f"{active_call['atama_aciklamasi']}   |   {route}"
+                )
+                return
+            waiting = next((c for c in pending if int(c["id"]) == int(call_id)), None)
+            if waiting is not None:
+                wait = max(0, int(state["tick"]) - int(waiting["gelis_tick"]))
+                self._decision_text(
+                    f"Çağrı #{call_id} bekliyor · {TUR_ADLARI[int(waiting['tur'])]} · "
+                    f"Öncelik {waiting['oncelik']} · {wait} dk.\n"
+                    f"{waiting.get('atama_aciklamasi', 'Uygun ekip bekleniyor.')}"
+                )
+                return
+
+            done = next((r for r in reversed(self.engine.completed) if r["call"]["id"] == call_id), None)
+            if done:
+                codes = ", ".join(self._vehicle_codes[i] for i in done["arac_ids"])
+                self._decision_text(f"#{call_id} · {codes} · {done['tamamlanma_tick']}. dakikada tamamlandı")
+                return
+
+        if vehicle_id is not None and int(vehicle_id) in vehicles:
+            vehicle = vehicles[int(vehicle_id)]
+            team = self._vehicle_codes.get(int(vehicle_id), f"EKP-{int(vehicle_id) + 1}")
+            status = "Yol kapalı" if vehicle.get("rota_bekliyor") else VEHICLE_STATE_LABELS[vehicle["durum"]]
+            self._decision_text(f"{team} · {status}")
+            return
+
+        critical = next((c for c in pending if c["oncelik"] == 5), None)
+        if critical and self.call_stack.currentIndex() == 1:
+            self._decision_text(f"Kritik #{critical['id']} · {critical['atama_aciklamasi']}")
+        else:
+            self._decision_text("Bir çağrı veya ekip seçin.")
 
     def _show_active_calls(self, active: list[dict], vehicles: list[dict]):
         v_map = {int(v["id"]): v for v in vehicles}
-        call_palette = CALL_COLORS_DARK if self.theme == "dark" else CALL_COLORS_LIGHT
-        state_palette = VEHICLE_STATE_COLORS_DARK if self.theme == "dark" else VEHICLE_STATE_COLORS_LIGHT
+        call_palette = CALL_COLORS_DARK if self.theme == "dark" else {0: "#A52D5B", 1: "#A1451B", 2: "#5541B8"}
+        state_palette = VEHICLE_STATE_COLORS_DARK if self.theme == "dark" else {MUSAIT: "#137441", YOLDA: "#006B9D", MUDAHALEDE: "#954900", DONUSTE: "#784A79"}
 
         self.active_table.setRowCount(len(active))
         for row, item in enumerate(active):
-            vid = int(item["arac_id"])
-            v = v_map.get(vid, {})
+            group = [v_map[i] for i in item["arac_ids"]]
+            v = max(group, key=lambda v: (v["rota_bekliyor"], v["durum"] == YOLDA, v["kalan_sure"]))
+            vid = v["id"]
             code = self._vehicle_codes.get(vid, f"EKP-{vid}")
+            if len(group) > 1:
+                code = f"{len(group)} ekip"
             v_durum = v.get("durum", YOLDA)
             kalan = v.get("kalan_sure", 0)
             values = [
                 f"#{item['id']}",
                 TUR_ADLARI[int(item["tur"])],
                 str(item["oncelik"]),
-                f"{code} · {VEHICLE_STATE_LABELS.get(v_durum, v_durum)}",
-                f"{kalan} dk",
+                f"{code}\n{VEHICLE_STATE_LABELS.get(v_durum, v_durum)}",
+                "Yol kapalı" if v.get("rota_bekliyor") else f"{kalan} dk",
             ]
             for col, val in enumerate(values):
                 cell = QTableWidgetItem(val)
                 cell.setData(Qt.ItemDataRole.UserRole, (int(item["id"]), vid))
-                if col in (0, 2, 4):
+                cell.setToolTip(", ".join(self._vehicle_codes[i] for i in item["arac_ids"]))
+                if col in (0, 2, 3, 4):
                     cell.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
                 if col == 1:
                     cell.setForeground(QColor(call_palette[int(item["tur"])]))
@@ -2302,7 +3216,7 @@ class ControlPanel(QWidget):
                 self.active_table.setItem(row, col, cell)
 
     def _show_pending_calls(self, pending: list[dict], now_tick: int):
-        call_palette = CALL_COLORS_DARK if self.theme == "dark" else CALL_COLORS_LIGHT
+        call_palette = CALL_COLORS_DARK if self.theme == "dark" else {0: "#A52D5B", 1: "#A1451B", 2: "#5541B8"}
         sla_col = QColor("#E11D48" if self.theme == "light" else "#FB7185")
         self.pending_table.setRowCount(len(pending))
         for row, item in enumerate(pending):
@@ -2312,6 +3226,7 @@ class ControlPanel(QWidget):
                 f"#{item['id']}",
                 TUR_ADLARI[int(item["tur"])],
                 str(item["oncelik"]),
+                str(item["ekip_ihtiyaci"]),
                 wait_txt,
                 f"{item['puan']:.0f}",
             ]
@@ -2322,12 +3237,13 @@ class ControlPanel(QWidget):
                     cell.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
                 if col == 1:
                     cell.setForeground(QColor(call_palette[int(item["tur"])]))
-                elif col == 3 and wait >= SLA_THRESHOLD_MIN:
+                elif (col == 4 and wait >= SLA_THRESHOLD_MIN) or (col == 2 and item["oncelik"] == 5):
                     cell.setForeground(sla_col)
+                cell.setToolTip(item.get("atama_aciklamasi", ""))
                 self.pending_table.setItem(row, col, cell)
 
     def _show_vehicles(self, vehicles: list[dict]):
-        state_palette = VEHICLE_STATE_COLORS_DARK if self.theme == "dark" else VEHICLE_STATE_COLORS_LIGHT
+        state_palette = VEHICLE_STATE_COLORS_DARK if self.theme == "dark" else {MUSAIT: "#137441", YOLDA: "#006B9D", MUDAHALEDE: "#954900", DONUSTE: "#784A79"}
         filtered = [
             v for v in vehicles if self._team_filter_tur is None or int(v["tur"]) == self._team_filter_tur
         ]
@@ -2339,8 +3255,8 @@ class ControlPanel(QWidget):
             values = [
                 code,
                 TUR_ADLARI[int(v["tur"])],
-                VEHICLE_STATE_LABELS.get(v["durum"], v["durum"]),
-                f"{v['kalan_sure']} dk" if v["kalan_sure"] > 0 else "—",
+                "Ekip bekliyor" if v.get("ekip_bekliyor") else VEHICLE_STATE_LABELS.get(v["durum"], v["durum"]),
+                "Yol kapalı" if v.get("rota_bekliyor") else f"{v['kalan_sure']} dk" if v["kalan_sure"] > 0 and not v.get("ekip_bekliyor") else "—",
                 f"{call_text} ({v['tamamlanan_gorev']})",
             ]
             for col, val in enumerate(values):
@@ -2358,7 +3274,9 @@ class ControlPanel(QWidget):
         item = self.active_table.item(row, 0)
         if item is not None and item.data(Qt.ItemDataRole.UserRole):
             self.map_widget.selected_call_id, self.map_widget.selected_vehicle_id = item.data(Qt.ItemDataRole.UserRole)
+            self.map_widget.follow_team()
             self.map_widget.update()
+            self._update_assignment_explanation()
 
     def _pending_selection_changed(self):
         row = self.pending_table.currentRow()
@@ -2366,8 +3284,11 @@ class ControlPanel(QWidget):
             return
         item = self.pending_table.item(row, 0)
         if item is not None and item.data(Qt.ItemDataRole.UserRole) is not None:
+            self.map_widget.selected_vehicle_id = None
             self.map_widget.selected_call_id = int(item.data(Qt.ItemDataRole.UserRole))
+            self.map_widget.follow_team()
             self.map_widget.update()
+            self._update_assignment_explanation()
 
     def _vehicle_selection_changed(self):
         row = self.vehicle_table.currentRow()
@@ -2375,8 +3296,11 @@ class ControlPanel(QWidget):
             return
         item = self.vehicle_table.item(row, 0)
         if item is not None and item.data(Qt.ItemDataRole.UserRole) is not None:
+            self.map_widget.selected_call_id = None
             self.map_widget.selected_vehicle_id = int(item.data(Qt.ItemDataRole.UserRole))
+            self.map_widget.follow_team()
             self.map_widget.update()
+            self._update_assignment_explanation()
 
     def _focus_active_row(self, row: int, _col: int):
         item = self.active_table.item(row, 0)
@@ -2403,61 +3327,96 @@ class ControlPanel(QWidget):
                     break
 
     # ==================== KRİZ A/B KIYASLAMA KARNESİ ====================
+    def _preview_ab(self):
+        a, b = AB_MODES[self.ab_mode.currentText()][2:]
+        spec = SCENARIO_CATALOG[self.ab_scenario_combo.currentData()]
+        self.ab_preview.setText(f"A   {a}     ·     B   {b}\n\n"
+                                f"{spec['call_count']} ilk çağrı   ·   2 ek dalga   ·   1 ekip / merkez\n"
+                                "Tamamlanan çağrılar, kritik bekleme ve varış süresi")
+        self.ab_preview.show()
+        self.ab_table.hide()
+        self.ab_canvas.hide()
+        self.ab_feedback.setText("60 dakikalık senaryoyu iki yöntemle karşılaştırın.")
+        self._last_ab_report = None
+        if hasattr(self, "export_plot") and self.analysis_stack.currentIndex() == 0:
+            self.export_plot.hide()
+
     def run_ab_comparison(self):
         if self.ab_worker is not None and self.ab_worker.isRunning():
             return
         scen_key = str(self.ab_scenario_combo.currentData())
-        self.ab_worker = CrisisABWorker(self._map_data, scen_key, self)
+        self.ab_worker = CrisisABWorker(self._map_data, scen_key, self.ab_mode.currentText(), self)
         self.ab_worker.progress.connect(self.ab_progress.setValue)
         self.ab_worker.completed.connect(self._on_ab_completed)
         self.ab_worker.failed.connect(self._on_ab_failed)
         self.ab_progress.setValue(0)
         self.ab_progress.setVisible(True)
+        self.ab_mode.setEnabled(False)
+        self.ab_scenario_combo.setEnabled(False)
         self.ab_run_button.setEnabled(False)
-        self.ab_feedback.setText("Afet senaryosu A ve B algoritma gruplarıyla arka planda koşturuluyor…")
+        self.ab_feedback.setText("Karşılaştırılıyor…")
         self.ab_worker.start()
 
     def _on_ab_completed(self, report: dict):
+        self.ab_preview.hide()
+        self.ab_table.show()
+        self.ab_canvas.show()
         self._last_ab_report = report
+        self.export_plot.setVisible(self.analysis_stack.currentIndex() == 0)
         ra, rb = report["run_a"], report["run_b"]
         puan_diff = rb["kurtarilan_saf_puan"] - ra["kurtarilan_saf_puan"]
-        vis_save = (
-            (1.0 - rb["toplam_taranan_dugum"] / max(1, ra["toplam_taranan_dugum"])) * 100.0
-            if ra["toplam_taranan_dugum"]
-            else 0.0
-        )
+        labels = AB_MODES[report["mode"]][2:]
+        self.ab_table.setHorizontalHeaderLabels(["Ölçüt", *labels, "Fark"])
+        delta = rb["toplam_taranan_dugum"] - ra["toplam_taranan_dugum"]
         rows = [
             (
-                "Kurtarılan Aciliyet Puanı",
+                "Atama puanı",
                 f"{ra['kurtarilan_saf_puan']:.0f}",
                 f"{rb['kurtarilan_saf_puan']:.0f}",
                 f"{puan_diff:+.0f} puan",
             ),
             (
-                "Atanan / Tamamlanan Çağrı",
+                "Biten çağrı puanı",
+                f"{ra['tamamlanan_saf_puan']:.0f}",
+                f"{rb['tamamlanan_saf_puan']:.0f}",
+                f"{rb['tamamlanan_saf_puan'] - ra['tamamlanan_saf_puan']:+.0f}",
+            ),
+            (
+                "Atama / Biten",
                 f"{ra['atanan']} / {ra['tamamlanan']}",
                 f"{rb['atanan']} / {rb['tamamlanan']}",
-                f"{rb['tamamlanan'] - ra['tamamlanan']:+d} görev",
+                f"{rb['atanan'] - ra['atanan']:+d} / {rb['tamamlanan'] - ra['tamamlanan']:+d}",
             ),
             (
-                "Ort. Müdahale Varış Süresi",
-                f"{ra['ortalama_varis_dk']:.1f} dk",
-                f"{rb['ortalama_varis_dk']:.1f} dk",
-                f"{rb['ortalama_varis_dk'] - ra['ortalama_varis_dk']:+.1f} dk",
+                "Kritik bekleyen",
+                str(ra["kritik_bekleyen"]),
+                str(rb["kritik_bekleyen"]),
+                f"{rb['kritik_bekleyen'] - ra['kritik_bekleyen']:+d}",
             ),
             (
-                "Taranan Graf Düğümü",
+                "Ort. varış",
+                f"{ra['ortalama_varis_dk']:.1f} dk" if ra["varan"] else "—",
+                f"{rb['ortalama_varis_dk']:.1f} dk" if rb["varan"] else "—",
+                f"{rb['ortalama_varis_dk'] - ra['ortalama_varis_dk']:+.1f} dk" if ra["varan"] and rb["varan"] else "—",
+            ),
+            (
+                "Toplam tarama",
                 f"{ra['toplam_taranan_dugum']:,}",
                 f"{rb['toplam_taranan_dugum']:,}",
-                f"-%{vis_save:.1f} tarama",
+                f"{delta:+,}",
             ),
             (
-                "Toplam C11 Motor Süresi",
+                "Ölçülen süre",
                 f"{ra['toplam_c_ms']:.1f} ms",
                 f"{rb['toplam_c_ms']:.1f} ms",
                 f"{rb['toplam_c_ms'] - ra['toplam_c_ms']:+.1f} ms",
             ),
         ]
+        for key, label in (("bulk", "Toplu Dijkstra"), ("candidate", "Aday taraması"),
+                           ("mission", "Görev taraması"), ("reroute", "Yeniden rota")):
+            left, right = (r["route_metrics"][key]["nodes"] for r in (ra, rb))
+            rows.append((label, f"{left:,}", f"{right:,}", f"{right-left:+,}"))
+        self.ab_table.setRowCount(len(rows))
         for r_idx, vals in enumerate(rows):
             for c_idx, txt in enumerate(vals):
                 item = QTableWidgetItem(txt)
@@ -2467,15 +3426,18 @@ class ControlPanel(QWidget):
 
         self._draw_ab_chart(report)
         self.ab_feedback.setText(
-            f"{report['scenario']['title']} (60 dk Altın Saat · {ra['toplam_ihbar']} çağrı) — "
-            f"Grup B (DP + A* + Merge), %{vis_save:.1f} daha az düğüm taradı."
+            f"{report['mode']} · {report['scenario']['title']} · {ra['toplam_ihbar']} çağrı"
         )
         self.ab_progress.setVisible(False)
+        self.ab_mode.setEnabled(True)
+        self.ab_scenario_combo.setEnabled(True)
         self.ab_run_button.setEnabled(True)
 
     def _on_ab_failed(self, msg: str):
         self.ab_feedback.setText(f"Kriz A/B kıyaslaması başarısız: {msg}")
         self.ab_progress.setVisible(False)
+        self.ab_mode.setEnabled(True)
+        self.ab_scenario_combo.setEnabled(True)
         self.ab_run_button.setEnabled(True)
 
     def _draw_ab_chart(self, report: dict):
@@ -2488,22 +3450,22 @@ class ControlPanel(QWidget):
         self._style_axis(ax2)
 
         ax1.bar(
-            ["Grup A\n(Greedy)", "Grup B\n(Knapsack DP)"],
+            AB_MODES[report["mode"]][2:],
             [ra["kurtarilan_saf_puan"], rb["kurtarilan_saf_puan"]],
             color=[PASTEL_PEACH, PASTEL_LAVENDER],
             edgecolor=[PASTEL_ROSE, PASTEL_PLUM],
             width=0.52,
         )
-        ax1.set_title("Kurtarılan Aciliyet Puanı", color=c["chart_text"], fontsize=9.5, fontweight="bold")
+        ax1.set_title("Atama puanı", color=c["chart_text"], fontsize=9.5, fontweight="bold")
 
         ax2.bar(
-            ["Grup A\n(Dijkstra)", "Grup B\n(A*)"],
+            AB_MODES[report["mode"]][2:],
             [ra["toplam_taranan_dugum"] / 1000.0, rb["toplam_taranan_dugum"] / 1000.0],
             color=[PASTEL_PINK, PASTEL_LAVENDER],
             edgecolor=[PASTEL_ROSE, PASTEL_PLUM],
             width=0.52,
         )
-        ax2.set_title("Taranan Düğüm (×1.000)", color=c["chart_text"], fontsize=9.5, fontweight="bold")
+        ax2.set_title("Toplam tarama (×1.000)", color=c["chart_text"], fontsize=9.5, fontweight="bold")
         self.ab_figure.tight_layout(pad=1.3)
         self.ab_canvas.draw_idle()
 
@@ -2519,11 +3481,13 @@ class ControlPanel(QWidget):
         self.progress.setValue(0)
         self.progress.setVisible(True)
         self.bench_button.setEnabled(False)
-        self.benchmark_feedback.setText("C11 çekirdeği performans ölçümleri arka planda alınıyor…")
+        self.benchmark_feedback.show()
+        self.benchmark_feedback.setText("Ölçülüyor…")
         self.worker.start()
 
     def _benchmark_done(self, payload: dict):
         self._last_benchmark_payload = payload
+        self.export_plot.setVisible(self.analysis_stack.currentIndex() == 1)
         self._draw_benchmark_payload(payload)
         self.chart_scroll.verticalScrollBar().setValue(0)
         self.benchmark_feedback.setText(payload["summary"])
@@ -2543,12 +3507,14 @@ class ControlPanel(QWidget):
             xs = p["xs"]
             ax_top.plot(xs, p["series_a"], marker="o", linewidth=2.2, color=c["merge"], label=p["label_a"])
             ax_top.plot(xs, p["series_b"], marker="s", linewidth=2.2, color=c["heap"], label=p["label_b"])
+            if suite == "search":
+                ax_top.plot(xs, p["series_full"], "--^", color="#D97706", label="Sırala + ara")
             ax_top.set_xscale("log")
             ax_top.set_yscale("log")
             ax_top.set_xlabel("Kayıt Sayısı (n)")
             ax_top.set_ylabel("Süre (ms)")
             ax_top.set_title(
-                "Sıralama Çalışma Süresi (C11)" if suite == "sort" else "Toplu Sorgu Süresi (200 Sorgu, C11)",
+                "Sıralama Çalışma Süresi (C11)" if suite == "sort" else "Toplu Sorgu Süresi (250 Sorgu, C11)",
                 color=c["chart_text"],
                 fontsize=10.5,
                 fontweight="bold",

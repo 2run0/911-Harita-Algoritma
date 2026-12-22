@@ -27,6 +27,7 @@ MERKEZ_MAP_PATH = ROOT / "data" / "ankara_merkez.json.gz"
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from python_app.experiment_inputs import measure, BATCHES
 from python_app.c_bridge import (
     ASTAR,
     DIJKSTRA,
@@ -112,15 +113,22 @@ def evaluate_case(label: str, graph: CSRGraph, src: int, dst: int, reps: int) ->
     a_cost, _, _ = astar_csr(graph, src, dst)
     cost_equal = int(abs(d_cost - a_cost) <= 1e-4 and d_cost >= 0.0)
 
-    d_ms, d_mem, d_vis = bench_pathfinding(DIJKSTRA, graph, src, dst, repeats=reps)
-    a_ms, a_mem, a_vis = bench_pathfinding(ASTAR, graph, src, dst, repeats=reps)
+    d_ms, d_ms_sd, d_mem, d_vis = measure(bench_pathfinding, DIJKSTRA, graph, src, dst, repeats=reps)
+    a_ms, a_ms_sd, a_mem, a_vis = measure(bench_pathfinding, ASTAR, graph, src, dst, repeats=reps)
     reduction_pct = ((d_vis - a_vis) / d_vis * 100.0) if d_vis > 0 else 0.0
 
     return {
         "graf": label,
+        "kaynak": src,
+        "hedef": dst,
+        "astar_maliyet_m": f"{a_cost:.2f}",
+        "ulasilabilir": int(d_cost >= 0),
         "n": graph.n,
         "kenar_sayisi": graph.m,
         "tekrar": reps,
+        "paket": BATCHES,
+        "d_ms_sd": f"{d_ms_sd:.6f}",
+        "a_ms_sd": f"{a_ms_sd:.6f}",
         "dijkstra_ms": f"{d_ms:.6f}",
         "astar_ms": f"{a_ms:.6f}",
         "dijkstra_bellek_kb": f"{d_mem / 1024.0:.2f}",
@@ -243,9 +251,13 @@ def main() -> int:
     if MERKEZ_MAP_PATH.exists():
         with gzip.open(MERKEZ_MAP_PATH, "rt", encoding="utf-8") as f:
             merkez_data = json.load(f)
-        merkez_graph = CSRGraph(merkez_data["nodes"], merkez_data["edges"], weight_mode="distance_m", undirected=True)
+        merkez_graph = CSRGraph(merkez_data["nodes"], merkez_data["edges"], weight_mode="distance_m", undirected=False)
         merkez_row = evaluate_case("Merkez Ankara (42.325)", merkez_graph, 4056, 25233, reps=10)
         rows.append(merkez_row)
+        rng = random.Random(TOHUM)
+        for index in range(10):
+            u, v = rng.sample(range(merkez_graph.n), 2)
+            rows.append(evaluate_case(f"Merkez örnek {index + 1}", merkez_graph, u, v, reps=10))
         print(
             f"[path] {merkez_row['graf']:22s} -> D:{float(merkez_row['dijkstra_ms']):.4f}ms ({merkez_row['dijkstra_taranan']}) "
             f"vs A*:{float(merkez_row['astar_ms']):.4f}ms ({merkez_row['astar_taranan']}) | -{merkez_row['tarama_azaltim_yuzde']}% | eq={merkez_row['maliyet_esit']}"

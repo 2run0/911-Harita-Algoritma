@@ -78,6 +78,7 @@ class MapWidget(QWidget):
         self.world_pts = [self._geo_to_world(n["lat"], n["lon"]) for n in self.nodes]
 
         self.zoom = 1.0
+        self.show_graph = False
         self.pan_offset = QPointF(0.0, 0.0)
         self._last_drag_pos = None
 
@@ -250,7 +251,7 @@ class MapWidget(QWidget):
         return avail_w, avail_h, base_scale
 
     def _clamp_camera(self):
-        """Kamerayı kesin olarak harita sınırları içinde tutar; harita dışı boşluk görünemez."""
+        """Yakın planda uç kavşaklar için ekran kenarlarında pay bırakır."""
         self.zoom = max(self.MIN_ZOOM, min(self.zoom, self.MAX_ZOOM))
         avail_w, avail_h, base_scale = self._compute_base_scale()
         eff_scale = base_scale * self.zoom
@@ -258,10 +259,15 @@ class MapWidget(QWidget):
         base_ox = (avail_w - self.world_w * base_scale) / 2.0
         base_oy = (avail_h - self.world_h * base_scale) / 2.0
 
-        min_ox = avail_w - self.bound_max_x * eff_scale
-        max_ox = -self.bound_min_x * eff_scale
-        min_oy = avail_h - self.bound_max_y * eff_scale
-        max_oy = -self.bound_min_y * eff_scale
+        if self.zoom > self.MIN_ZOOM:
+            # En alttaki kavşaklar bilgi çubuğunun üstüne taşınabilsin.
+            min_ox, max_ox = avail_w - self.world_w * eff_scale - 20, 20
+            min_oy, max_oy = avail_h - self.world_h * eff_scale - 64, 76
+        else:
+            min_ox = avail_w - self.bound_max_x * eff_scale
+            max_ox = -self.bound_min_x * eff_scale
+            min_oy = avail_h - self.bound_max_y * eff_scale
+            max_oy = -self.bound_min_y * eff_scale
 
         clamped_px = min(max_ox - base_ox, max(min_ox - base_ox, self.pan_offset.x()))
         clamped_py = min(max_oy - base_oy, max(min_oy - base_oy, self.pan_offset.y()))
@@ -516,7 +522,7 @@ class MapWidget(QWidget):
         label_count = 0
         halo_col = QColor(*pal["label_halo"])
 
-        if self.zoom >= 1.0:
+        if not self.show_graph and self.zoom >= 1.0:
             l_font = QFont("Segoe UI", 8, QFont.Weight.DemiBold)
             l_font.setItalic(True)
             painter.setFont(l_font)
@@ -541,7 +547,7 @@ class MapWidget(QWidget):
         font_minor = QFont("Segoe UI", 8, QFont.Weight.DemiBold)
 
         for p1_w, p2_w, name, tier, rank, _ in self.street_labels:
-            if label_count >= 60:
+            if self.show_graph or label_count >= 24:
                 break
             if tier == "secondary" and self.zoom < 1.25:
                 continue
@@ -582,6 +588,25 @@ class MapWidget(QWidget):
             painter.drawText(QPointF(-tw / 2, -4.0), name)
             painter.restore()
 
+        if self.show_graph:
+            # Önbellekte tüm kenarlar, düğümler yakınlaştıkça belirginleşir.
+            if not hasattr(self, "_graph_lines"):
+                self._graph_lines = [QLineF(self.world_pts[e["u"]], self.world_pts[e["v"]])
+                                     for e in self.edges]
+                self._graph_points = QPolygonF(self.world_pts)
+            painter.fillRect(0, 0, cw, ch, QColor(pal["bg"]))
+            painter.translate(ox + m, oy + m)
+            painter.scale(eff_scale, eff_scale)
+            dark = self.map_theme == "dark"
+            links = QPen(QColor("#53657F" if dark else "#B1BDCF"), 1.0)
+            links.setCosmetic(True)
+            painter.setPen(links)
+            painter.drawLines(self._graph_lines)
+            nodes = QPen(QColor("#7DD3FC" if dark else "#155E86"), min(5.5, 0.9 * self.zoom))
+            nodes.setCosmetic(True)
+            nodes.setCapStyle(Qt.PenCapStyle.RoundCap)
+            painter.setPen(nodes)
+            painter.drawPoints(self._graph_points)
         painter.end()
 
         self._cache_pixmap = pm

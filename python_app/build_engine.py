@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import platform
+import tempfile
 import shutil
 import subprocess
 import sys
@@ -22,44 +23,35 @@ def output_path() -> Path:
 
 
 def main() -> int:
-    compiler = shutil.which("gcc")
-    if compiler is None:
-        print("gcc bulunamadı. MinGW-w64 (Windows) veya GCC (Linux/macOS) kurup PATH'e ekleyin.", file=sys.stderr)
-        return 1
-
     sources = sorted(C_CORE.glob("*.c"))
     if not sources:
         print(f"Derlenecek C dosyası bulunamadı: {C_CORE}", file=sys.stderr)
         return 1
 
     output = output_path()
-    # Windows'ta açık bir uygulama engine.dll'i tutuyorsa doğrudan üzerine yazmak yerine yeniden adlandır
-    for stale in C_CORE.glob("*.bak*"):
-        try:
-            stale.unlink()
-        except OSError:
-            pass
-    if output.exists():
-        try:
-            output.unlink()
-        except PermissionError:
-            for idx in range(1, 10):
-                backup = C_CORE / f"{output.name}.bak{idx}"
-                try:
-                    if backup.exists():
-                        backup.unlink()
-                    output.rename(backup)
-                    break
-                except OSError:
-                    continue
+    inputs = [*sources, *C_CORE.glob("*.h"), Path(__file__)]
+    if "--if-needed" in sys.argv and output.exists():
+        if all(f.stat().st_mtime_ns <= output.stat().st_mtime_ns for f in inputs):
+            return 0
+
+    compiler = shutil.which("gcc")
+    if compiler is None:
+        print("gcc bulunamadı. MinGW-w64 (Windows) veya GCC (Linux/macOS) kurup PATH'e ekleyin.", file=sys.stderr)
+        return 1
 
     command = [compiler, "-O2", "-Wall", "-Wextra", "-std=c11", "-shared"]
     if platform.system() != "Windows":
         command.append("-fPIC")
-    command.extend(["-o", str(output), *(str(source) for source in sources), "-lm"])
     print("Derleniyor:", ", ".join(source.name for source in sources))
     try:
-        subprocess.run(command, cwd=ROOT, check=True)
+        with tempfile.TemporaryDirectory(dir=C_CORE) as folder:
+            new_engine = Path(folder) / output.name
+            command.extend(["-o", str(new_engine), *(str(source) for source in sources), "-lm"])
+            subprocess.run(command, cwd=ROOT, check=True)
+            new_engine.replace(output)
+    except PermissionError:
+        print("Motor kullanımda. Açık simülasyonu kapatıp tekrar deneyin.", file=sys.stderr)
+        return 1
     except subprocess.CalledProcessError as exc:
         print(f"C motoru derlenemedi (çıkış kodu {exc.returncode}).", file=sys.stderr)
         return exc.returncode or 1

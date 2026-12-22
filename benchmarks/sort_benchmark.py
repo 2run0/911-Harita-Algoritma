@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import csv
 import ctypes
-import random
 import sys
 import tracemalloc
 from pathlib import Path
@@ -19,6 +18,8 @@ OUT = ROOT / "benchmarks" / "results"
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from python_app.experiment_inputs import sort_repeats as repeats_for, ihbar_uret
+from python_app.experiment_inputs import measure, BATCHES
 from python_app.c_bridge import (
     Call,
     bench_sort,
@@ -39,33 +40,6 @@ PASTEL_REF = "#8B5F8D"       # Mürdüm / Leylak
 GRID_COLOR = "#EDE7F0"       # Hafif leylak-gri grid
 TEXT_COLOR = "#3D2C3E"       # Koyu mürdüm-gri yazı
 SPINE_COLOR = "#DDD3E4"
-
-
-def repeats_for(n: int) -> int:
-    if n <= 100:
-        return 300
-    if n <= 1_000:
-        return 60
-    if n <= 5_000:
-        return 20
-    if n <= 10_000:
-        return 10
-    return 5
-
-
-def ihbar_uret(n: int, seed: int = TOHUM) -> list[dict]:
-    rng = random.Random(seed)
-    return [
-        {
-            "id": i,
-            "node_id": rng.randrange(42_325),
-            "tur": rng.randrange(3),
-            "oncelik": rng.randrange(1, 6),
-            "gelis_tick": rng.randrange(0, 1_000),
-            "puan": float(rng.randrange(0, 1_000)),
-        }
-        for i in range(n)
-    ]
 
 
 def kararlilik_ihlali(kaynak: list[dict], sirali: list[dict]) -> int:
@@ -149,7 +123,7 @@ def main() -> int:
         source = ihbar_uret(n)
         reps = repeats_for(n)
         for name, code, sorter in (("Merge Sort", 0, merge_sort), ("Heap Sort", 1, heap_sort)):
-            c_ms = bench_sort(code, source, repeats=reps)
+            c_ms, c_ms_sd = measure(bench_sort, code, source, repeats=reps)
 
             tracemalloc.start()
             ordered = sorter(source)
@@ -166,6 +140,8 @@ def main() -> int:
                     "algoritma": name,
                     "n": n,
                     "tekrar": reps,
+                    "paket": BATCHES,
+                    "c_ms_sd": f"{c_ms_sd:.6f}",
                     "sure_ms": f"{c_ms:.6f}",
                     "c_ek_bellek_kb": f"{c_extra_bytes / 1024.0:.2f}",
                     "tepe_bellek_kb": f"{total_kb:.2f}",
@@ -179,7 +155,7 @@ def main() -> int:
     fieldnames = [
         "algoritma",
         "n",
-        "tekrar",
+        "tekrar", "paket", "c_ms_sd",
         "sure_ms",
         "c_ek_bellek_kb",
         "tepe_bellek_kb",

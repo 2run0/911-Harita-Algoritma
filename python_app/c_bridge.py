@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import ctypes
+import math
 import platform
 from pathlib import Path
 from typing import Iterable, Mapping, Sequence
@@ -386,7 +387,16 @@ class CSRGraph:
         row_ptr[self.n] = len(col_idx)
 
         self.m = len(col_idx)
-        self.heuristic_scale = 1.0 if weight_mode == "distance_m" else 60.0 / (max_speed_kmh * 1000.0)
+        # Her kenar için h(u,v) <= w(u,v). Yuvarlanmış mesafeleri de kapsar.
+        scale = 1.0 if weight_mode == "distance_m" else 60.0 / (max_speed_kmh * 1000.0)
+        for (u, v), idx in edge_index.items():
+            a, b = math.radians(lat_list[u]), math.radians(lat_list[v])
+            dlon = math.radians(lon_list[v] - lon_list[u])
+            h = math.sin((b - a) / 2) ** 2 + math.cos(a) * math.cos(b) * math.sin(dlon / 2) ** 2
+            meters = 12742000.0 * math.asin(min(1.0, math.sqrt(h)))
+            if meters > 0:
+                scale = min(scale, weights[idx] / meters)
+        self._base_scale = self.heuristic_scale = scale * (1 - 1e-8)
         self._base_weights = list(weights)
         self._edge_index = edge_index
         self._modified_edges: dict[tuple[int, int], float] = {}
@@ -398,6 +408,9 @@ class CSRGraph:
         self._path_buf = (ctypes.c_int32 * max(1, self.n))()
         self._visited_buf = (ctypes.c_int32 * max(1, self.n))()
         self._dist_all_buf = (ctypes.c_double * max(1, self.n))()
+
+    def edge_weight(self, u, v):
+        return self.weights[self._edge_index[u, v]]
 
     def has_edge(self, u: int, v: int) -> bool:
         return (int(u), int(v)) in self._edge_index
@@ -436,6 +449,8 @@ class CSRGraph:
             else:
                 self.weights[idx] = self._base_weights[idx] * mult
                 self._modified_edges[(a, b)] = mult
+            if 0 < mult < 1:
+                self.heuristic_scale = min(self.heuristic_scale, self._base_scale * mult)
             updated.append((a, b))
         return updated
 
@@ -447,6 +462,7 @@ class CSRGraph:
             if idx is not None:
                 self.weights[idx] = self._base_weights[idx]
         self._modified_edges.clear()
+        self.heuristic_scale = self._base_scale
         return count
 
 
@@ -593,12 +609,19 @@ def is_sorted_calls_by_id(calls: Iterable[Mapping]) -> bool:
     return bool(load_engine().is_sorted_calls_by_id(arr, len(items)))
 
 
+def _checked_id(value):
+    value = int(value)
+    if not -(2**31) <= value < 2**31:
+        raise ValueError("Çağrı numarası 32 bit sınırını aşıyor.")
+    return value
+
+
 def linear_search_call(calls: Sequence[Mapping], target_id: int) -> tuple[int, dict | None, int]:
     """Sırasız çağrı listesinde C Linear Search ile ID arar. (indeks, kayıt, adım_sayısı) döner."""
     items = list(calls)
     arr = calls_to_array(items)
     steps = ctypes.c_int32(0)
-    idx = int(load_engine().linear_search_call_by_id(arr, len(items), int(target_id), ctypes.byref(steps)))
+    idx = int(load_engine().linear_search_call_by_id(arr, len(items), _checked_id(target_id), ctypes.byref(steps)))
     matched = dict(items[idx]) if 0 <= idx < len(items) else None
     return idx, matched, int(steps.value)
 
@@ -608,7 +631,7 @@ def binary_search_call(sorted_calls: Sequence[Mapping], target_id: int) -> tuple
     items = list(sorted_calls)
     arr = calls_to_array(items)
     steps = ctypes.c_int32(0)
-    idx = int(load_engine().binary_search_call_by_id(arr, len(items), int(target_id), ctypes.byref(steps)))
+    idx = int(load_engine().binary_search_call_by_id(arr, len(items), _checked_id(target_id), ctypes.byref(steps)))
     matched = dict(items[idx]) if 0 <= idx < len(items) else None
     return idx, matched, int(steps.value)
 
@@ -632,12 +655,12 @@ def compare_search_call(calls: Sequence[Mapping], target_id: int) -> dict:
     sorted_arr = calls_to_array(items)
     engine.sort_calls_by_id(sorted_arr, n)
 
-    q_arr = (ctypes.c_int32 * 1)(int(target_id))
+    q_arr = (ctypes.c_int32 * 1)(_checked_id(target_id))
     lin_steps = ctypes.c_int32(0)
     bin_steps = ctypes.c_int32(0)
 
-    lin_idx = int(engine.linear_search_call_by_id(raw_arr, n, int(target_id), ctypes.byref(lin_steps)))
-    bin_idx = int(engine.binary_search_call_by_id(sorted_arr, n, int(target_id), ctypes.byref(bin_steps)))
+    lin_idx = int(engine.linear_search_call_by_id(raw_arr, n, _checked_id(target_id), ctypes.byref(lin_steps)))
+    bin_idx = int(engine.binary_search_call_by_id(sorted_arr, n, _checked_id(target_id), ctypes.byref(bin_steps)))
 
     lin_ms = float(engine.bench_search(LINEAR_SEARCH, raw_arr, n, q_arr, 1, 25, None))
     bin_ms = float(engine.bench_search(BINARY_SEARCH, sorted_arr, n, q_arr, 1, 25, None))

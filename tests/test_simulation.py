@@ -154,6 +154,210 @@ class SimulationSetupTests(unittest.TestCase):
         self.assertEqual(vehicle.durum, MUSAIT)
         self.assertTrue(engine.is_idle())
 
+    def test_dispatch_assigns_at_most_one_call_per_available_vehicle(self):
+        engine = SimulationEngine(
+            vehicles_per_station=1,
+            stations={0: [0], 1: [1], 2: [2]},
+            travel_time_fn=lambda src, dst: 5,
+            dispatch_algo="knapsack",
+        )
+        engine.add_call(10, 0, 5)
+        engine.add_call(11, 0, 4)
+        engine.tick()
+
+        active_health_calls = [c for c in engine._active.values() if c["call"]["tur"] == 0]
+        pending_health_calls = [c for c in engine.pending if c["tur"] == 0]
+        self.assertEqual(len(active_health_calls), 1)
+        self.assertEqual(len(pending_health_calls), 1)
+        state = engine.get_state()
+        self.assertIn("Knapsack DP", state["aktif_ihbarlar"][0]["atama_aciklamasi"])
+        self.assertTrue(state["bekleyen_ihbarlar"][0]["atama_aciklamasi"])
+
+    def test_dispatch_leaves_calls_over_per_vehicle_time_budget_pending(self):
+        engine = SimulationEngine(
+            vehicles_per_station=1,
+            stations={0: [0], 1: [1], 2: [2]},
+            travel_time_fn=lambda src, dst: 31,
+        )
+        engine.add_call(10, 0, 4)
+        engine.tick()
+        self.assertEqual(len(engine._active), 0)
+        self.assertEqual(len(engine.pending), 1)
+        self.assertIn("bütçeyi", engine.get_state()["bekleyen_ihbarlar"][0]["atama_aciklamasi"])
+
+        engine.run(14)
+        self.assertEqual(len(engine._active), 1)
+
+    def test_critical_call_beats_nearer_call_and_bypasses_limit(self):
+        for method in ("greedy", "knapsack"):
+            engine = SimulationEngine(map_path=MAP_PATH, stations={0: [0]}, vehicles_per_station=1,
+                                      dispatch_algo=method, travel_time_fn=lambda s, d: 41 if d == 1 else 1)
+            engine.add_call(2, 0, 4)
+            critical = engine.add_call(1, 0, 5)
+            engine.tick()
+            self.assertEqual(list(engine._active), [critical["id"]])
+
+    def test_one_way_closure_and_reopening(self):
+        data = {"nodes": [{"id": i, "lat": 39.9, "lon": 32.8 + i * .001} for i in range(3)],
+                "edges": [{"u": i, "v": i + 1, "oneway": True, "time_s": 120, "weight": 100}
+                          for i in range(2)]}
+        for method in ("astar", "dijkstra"):
+            engine = SimulationEngine(map_data=data, stations={0: [0]}, vehicles_per_station=1, route_algo=method)
+            self.assertEqual(engine.compute_route(2, 0)[:2], (-1, []))
+            self.assertEqual(engine._fast_travel_time_from_bulk(2, 0), -1)
+            engine.add_call(2, 0, 5)
+            engine.set_road_state(1, 2, 0)
+            engine.run(16)
+            self.assertEqual(len(engine.pending), 1)
+            engine.clear_road_modifiers()
+            engine.tick()
+            self.assertEqual(engine.get_stats()["ulasilamayan"], 1)
+            self.assertTrue(engine.get_stats()["ilerleme_yok"])
+            self.assertIn("Dönüş", engine.get_state()["bekleyen_ihbarlar"][0]["atama_aciklamasi"])
+
+            loop = dict(data, edges=data["edges"] + [
+                {"u": 2, "v": 0, "oneway": True, "time_s": 120, "weight": 100}])
+            engine = SimulationEngine(map_data=loop, stations={0: [0]}, vehicles_per_station=1, route_algo=method)
+            engine.add_call(2, 0, 5)
+            engine.set_road_state(2, 0, 0)
+            engine.tick()
+            self.assertTrue(engine.get_stats()["ilerleme_yok"])
+            engine.clear_road_modifiers()
+            engine.tick()
+            vehicle = engine.vehicles[0]
+            self.assertEqual(vehicle.route_nodes, [0, 1, 2])
+            engine.set_road_state(1, 2, 0)
+            engine.run(5)
+            self.assertTrue(vehicle.rota_bekliyor)
+            self.assertEqual(vehicle.mevcut_node_id, 0)
+            engine.clear_road_modifiers()
+            self.assertFalse(vehicle.rota_bekliyor)
+            engine.run(4)
+            self.assertEqual(vehicle.durum, MUDAHALEDE)
+            engine.set_road_state(2, 0, 0)
+            engine.run(16)
+            self.assertEqual(engine.get_stats()["donus_bekleyen"], 1)
+            self.assertTrue(engine.get_stats()["ilerleme_yok"])
+            engine.clear_road_modifiers()
+            engine.run(3)
+            self.assertTrue(engine.is_idle())
+
+    def test_multi_team_arrival_and_completion(self):
+        for method in ("greedy", "knapsack"):
+            e = SimulationEngine(map_path=MAP_PATH, stations={0: [0, 1]}, vehicles_per_station=1,
+                                 dispatch_algo=method, travel_time_fn=lambda src, dst: 1 + src,
+                                 service_time_fn=lambda call: 2)
+            e.add_call(2, 0, 5, 3)
+            e.tick()
+            self.assertTrue(e.get_stats()["ilerleme_yok"])
+            self.assertEqual(e.get_stats()["musait_arac"], 2)
+            call = e.add_call(2, 0, 4, 2)
+            e.tick()
+            self.assertEqual(len(e._active[call["id"]]["arac_ids"]), 2)
+            self.assertEqual(e.get_stats()["atanan"], 1)
+            e.tick()
+            self.assertEqual(e.get_stats()["varan"], 0)
+            e.tick()
+            self.assertEqual(e.get_stats()["varan"], 1)
+            e.tick()
+            self.assertEqual(len(e.completed), 0)
+            e.tick()
+            self.assertEqual(len(e.completed), 1)
+            self.assertEqual(e.get_stats()["donuste"], 2)
+
+    def test_different_resource_costs(self):
+        for method, expected in (("greedy", [0]), ("knapsack", [1])):
+            e = SimulationEngine(map_path=MAP_PATH, stations={0: [0]}, vehicles_per_station=3,
+                                 dispatch_algo=method, travel_time_fn=lambda src, dst: 1)
+            calls = [e.add_call(1, 0, 3, 2), e.add_call(2, 0, 4, 3)]
+            e.tick()
+            self.assertEqual(list(e._active), [calls[i]["id"] for i in expected])
+            self.assertEqual(e.get_stats()["musait_arac"], 1 if method == "greedy" else 0)
+
+    def test_progress_by_edge_time_and_route_metrics(self):
+        from python_app.simulation import route_position
+        data = {"nodes": [{"id": i, "lat": 39.9, "lon": 32.8 + i * .001} for i in range(3)],
+                "edges": [{"u": i, "v": i+1, "time_s": t, "weight": 100}
+                          for i, t in enumerate((540, 60))]}
+        engine = SimulationEngine(map_data=data, stations={0: [0]}, vehicles_per_station=1)
+        engine.add_call(2, 0, 5)
+        engine.run(7)
+        v = engine.vehicles[0]
+        self.assertEqual(v.mevcut_node_id, 0)
+        self.assertEqual(v.route_times, (0, 9, 10))
+        self.assertAlmostEqual(route_position(v.route_times, .6)[1], 2/3)
+        engine.run(3)
+        self.assertEqual(v.mevcut_node_id, 1)
+        engine.set_road_state(1, 2, 3)
+        self.assertEqual(v.route_times, (0, 3))
+        engine._fast_travel_time_from_bulk(0, 2)
+        engine.run(30)
+        st = engine.get_stats()
+        metrics = st["route_metrics"]
+        self.assertEqual(st["toplam_taranan_dugum"], sum(m["nodes"] for m in metrics.values()))
+        self.assertEqual(st["rota_cagrisi"], sum(m["runs"] for m in metrics.values()))
+        self.assertTrue(all(m["runs"] for m in metrics.values()))
+
+    def test_exact_assignment_rejects_shared_team_conflict(self):
+        from python_app.simulation import exact_assignment
+        calls = [dict(id=i, puan=score, oncelik=3, ekip_ihtiyaci=1)
+                 for i, score in enumerate([100, 200, 50])]
+        ref = exact_assignment(calls, {0: [(1, 1)], 1: [(2, 1)], 2: [(1, 2), (1, 3)]}, {0, 2})
+        self.assertEqual(ref["best"], (0, 250))
+        self.assertEqual(ref["gap"], 40)
+
+    def test_out_of_range_search_id(self):
+        from python_app.c_bridge import compare_search_call, linear_search_call, binary_search_call
+        for search in (compare_search_call, linear_search_call, binary_search_call):
+            with self.assertRaises(ValueError):
+                search([dict(id=0, node_id=1, tur=0, gelis_tick=0, puan=10, oncelik=1)], 2**32)
+
+    def test_heuristic_lower_bound(self):
+        from python_app.simulation import haversine_m
+        from python_app.c_bridge import CSRGraph
+        nodes = [dict(id=i, lat=39.9, lon=32.8 + i * .001) for i in range(2)]
+        for mode in ("time_min", "distance_m"):
+            graph = CSRGraph(nodes, [dict(u=0, v=1, weight=2, time_s=.01)], weight_mode=mode)
+            for multiplier in (1, .3, 3):
+                graph.set_edge_multiplier(0, 1, multiplier)
+                estimate = graph.heuristic_scale * haversine_m(39.9, 32.8, 39.9, 32.801)
+                self.assertLessEqual(estimate, graph.edge_weight(0, 1))
+
+    def test_reroute_retains_fraction_and_remaining_cost(self):
+        from python_app.simulation import route_position
+        data = {"nodes": [{"id": i, "lat": 39.9, "lon": 32.8 + i * .01} for i in range(3)],
+                "edges": [{"u": i, "v": i+1, "time_s": t, "weight": 100}
+                          for i, t in enumerate((540, 60))]}
+        for algo in ("astar", "dijkstra"):
+            engine = SimulationEngine(map_data=data, stations={0: [0]}, vehicles_per_station=1,
+                                      route_algo=algo)
+            engine.add_call(2, 0, 5)
+            engine.run(9)
+            v = engine.vehicles[0]
+            engine.set_road_state(1, 2, 3)
+            self.assertEqual(v.kalan_sure, 4)
+            self.assertAlmostEqual(route_position(v.route_times, 0)[1], 8/9)
+            engine.set_road_state(0, 1, 0)
+            self.assertTrue(v.rota_bekliyor)
+            engine.run(3)
+            self.assertAlmostEqual(route_position(v.route_times, 0)[1], 8/9)
+            engine.set_road_state(0, 1, 1)
+            self.assertEqual(v.kalan_sure, 4)
+            engine.run(4)
+            self.assertEqual(v.durum, MUDAHALEDE)
+
+    def test_separate_measured_methods(self):
+        e = SimulationEngine(map_path=MAP_PATH, route_algo="astar")
+        e.compute_route(0, 1)
+        e.set_route_algo("dijkstra")
+        self.assertEqual([r["method"] for r in e.get_stats()["method_metrics"]], ["astar"])
+        e.compute_route(0, 1)
+        e.compute_route(0, 1)
+        rows = e.get_stats()["method_metrics"]
+        self.assertEqual([r["method"] for r in rows], ["astar", "dijkstra"])
+        self.assertEqual(rows[1]["hits"], 1)
+        self.assertEqual(sum(r["nodes"] for r in rows), e.get_stats()["toplam_taranan_dugum"])
+
     def test_invalid_inputs(self):
         with self.assertRaises(ValueError):
             SimulationEngine(dispatch_algo="unknown")

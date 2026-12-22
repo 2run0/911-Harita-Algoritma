@@ -1,4 +1,6 @@
-# Ekip entegrasyon notları
+# Geçmiş dalın entegrasyon notları
+
+Bu notlar birleşme öncesindeki dalı anlatır. Güncel sürümde dört algoritma çifti entegredir. [Güncel yöntem ve sonuçlar](analiz.md).
 
 ## Üye 1 için öneri
 
