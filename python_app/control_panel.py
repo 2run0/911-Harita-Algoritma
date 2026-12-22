@@ -862,6 +862,7 @@ class ControlPanel(AnalysisPanelMixin, QWidget):
         c = THEMES[self.theme]
         critical_bg, critical_text = (("#472331", "#FFB4C3") if self.theme == "dark"
                                       else ("#FDE7EC", "#9F1239"))
+        icons = (Path(__file__).resolve().parent / "icons").as_posix()
         self.setStyleSheet(f"""
             QWidget {{ background:{c['app']}; color:{c['text']}; font-size:12px; }}
             QFrame#topCommandBar {{ background:{c['topbar']}; border:1px solid {c['border']}; border-radius:10px; }}
@@ -882,6 +883,38 @@ class ControlPanel(AnalysisPanelMixin, QWidget):
                 border:1px solid {c['border']}; border-radius:7px; min-height:24px;
             }}
             #topCommandBar QPushButton, #topCommandBar QComboBox {{ padding:5px 6px; }}
+            QComboBox, #topCommandBar QComboBox, QSpinBox {{ padding-right:26px; }}
+            QComboBox:hover, QSpinBox:hover, QLineEdit:focus, QComboBox:focus, QSpinBox:focus {{
+                border-color:{c['accent']};
+            }}
+            QComboBox::drop-down, QSpinBox::up-button, QSpinBox::down-button {{
+                subcontrol-origin:padding; width:24px; background:transparent; border:none;
+            }}
+            QComboBox::drop-down {{ subcontrol-position:center right; }}
+            QSpinBox::up-button {{ subcontrol-position:top right; border-top-right-radius:6px; }}
+            QSpinBox::down-button {{ subcontrol-position:bottom right; border-bottom-right-radius:6px; }}
+            QSpinBox::up-button:hover, QSpinBox::down-button:hover {{ background:{c['selection']}; }}
+            QComboBox::down-arrow, QSpinBox::down-arrow {{
+                image:url("{icons}/down.svg"); width:12px; height:12px;
+            }}
+            QSpinBox::up-arrow {{ image:url("{icons}/up.svg"); width:12px; height:12px; }}
+            QComboBox QAbstractItemView {{
+                background:{c['panel']}; color:{c['text']}; border:1px solid {c['border']};
+                selection-background-color:{c['selection']}; selection-color:{c['text']}; outline:0;
+            }}
+            QToolButton::menu-indicator {{ image:none; width:0; }}
+            QScrollBar {{ background:{c['subtle_card']}; border:none; margin:0; }}
+            QScrollBar:vertical {{ width:12px; }}
+            QScrollBar:horizontal {{ height:12px; }}
+            QScrollBar::handle {{
+                background:{"#B9ACC9" if self.theme == "light" else "#646A86"};
+                border-radius:4px; margin:2px;
+            }}
+            QScrollBar::handle:vertical {{ min-height:28px; }}
+            QScrollBar::handle:horizontal {{ min-width:28px; }}
+            QScrollBar::handle:hover, QScrollBar::handle:pressed {{ background:{c['accent_hover']}; }}
+            QScrollBar::add-line, QScrollBar::sub-line {{ height:0; width:0; border:none; }}
+            QScrollBar::add-page, QScrollBar::sub-page {{ background:transparent; }}
             QPushButton:hover,QToolButton:hover {{ background:{c['header']}; }}
             QPushButton#primaryButton {{ background:#7051B5; border-color:#7051B5; color:#FFFFFF; font-weight:700; }}
             QPushButton#primaryButton:hover {{ background:#5B409B; border-color:#5B409B; }}
