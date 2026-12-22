@@ -668,7 +668,7 @@ class MapWidget(QWidget):
             painter.setBrush(QBrush(base_col))
             painter.drawEllipse(sp, 6.0, 6.0)
 
-            if self.zoom >= 1.65 or n["id"] == self.hover_node or len(self.centers) <= 8:
+            if getattr(self, "show_station_labels", False) or self.zoom >= 1.65 or n["id"] == self.hover_node or len(self.centers) <= 8:
                 self._draw_pill_tag(painter, sp, label, base_col, bg_alpha=210)
 
         for idx, (node_id, addr_text) in enumerate(self.active_calls, start=1):
@@ -686,9 +686,10 @@ class MapWidget(QWidget):
 
             self._draw_pill_tag(painter, sp, f"#{idx} • {addr_text}", QColor("#ff1744"))
 
-        self._draw_top_left_hud(painter)
-        self._draw_top_right_controls(painter)
-        self._draw_bottom_hud(painter)
+        if not getattr(self, "embedded", False):
+            self._draw_top_left_hud(painter)
+            self._draw_top_right_controls(painter)
+            self._draw_bottom_hud(painter)
         self._draw_scale_bar(painter, eff_scale)
 
     def _draw_top_left_hud(self, painter: QPainter):

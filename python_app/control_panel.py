@@ -731,13 +731,13 @@ class CachedMapWidget(MapWidget):
             self._cache_dirty = True
             self.update()
 
-    def set_station_labels_visible(self, visible: bool):
+    def set_station_labels_visible(self, visible):
         self.show_station_labels = bool(visible)
         if self.act_stations.isChecked() != self.show_station_labels:
             self.act_stations.setChecked(self.show_station_labels)
         self.update()
 
-    def set_calls_visible(self, visible: bool):
+    def set_calls_visible(self, visible):
         self.show_calls = bool(visible)
         if self.act_calls.isChecked() != self.show_calls:
             self.act_calls.setChecked(self.show_calls)
