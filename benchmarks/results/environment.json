@@ -1,5 +1,5 @@
 {
-  "started": "2026-12-22T20:43:18.839757+03:00",
+  "started": "2026-12-22T21:03:02.015758+03:00",
   "os": "Windows-11-10.0.26300-SP0",
   "cpu": "Intel64 Family 6 Model 158 Stepping 10, GenuineIntel",
   "python": "3.12.6",
@@ -10,27 +10,24 @@
     "c_core/pathfinding.c": "95017bad8a46327e930041b215451e13dd5c0c3f90407bc6b71c36850e10b723",
     "c_core/searching.c": "38892fa4f3c1b7f683f5721556f91e9bfe965174d2962ea3767438e970053eba",
     "c_core/sorting.c": "05823bfaf0abe38066b300161258c6045b392c980cc34d948cbab1421e0af77a",
-    "benchmarks/crisis_benchmark.py": "bbc5faa4545ad0679295967d2fc4fdad7894823861bfa42890031ab918fa7e43",
+    "benchmarks/crisis_benchmark.py": "4d80de25b8d418da1ef6b49321483576a4fccf5983f3078d31d6b0bcdaa43516",
     "benchmarks/dispatch_benchmark.py": "2547b5f5798b3e95b35c38e4d09203df474e9d68d08af57ec9c8a6f8a8ee5c17",
     "benchmarks/pathfinding_benchmark.py": "47a74d7c79ded80065bee28d3faa19d8b1420765e4bbb0f2cb25be44ed5dd0da",
     "benchmarks/run_all.py": "2a780342e05b21031a18077e3771089ccc9e1f9b40c617ecbff601b6fb79bd07",
     "benchmarks/search_benchmark.py": "d9563cbfc525cae1d4d325e05b14745e79dbb4e3358697f4d3c952295fe99e3a",
-    "benchmarks/sort_benchmark.py": "1ef467d2f821bc6ae74dcc684985e339cf4109d3051bfdbd3a7c320fa803b3e8",
+    "benchmarks/sort_benchmark.py": "8fa97c1e136df6dc0bdd7ae2e296c9d704d58fdc8ca34232c59afa96e3707f9d",
     "benchmarks/ui_load.py": "6f028a40e4103a682c6207d8bc464b615e5f233f9b0419b5b13b308b4c1a22ff",
-    "python_app/experiment_inputs.py": "c128b84aed4ab9150cde69e0e708c5a5a618783bd3f9b63604262e9976dc24f1",
-    "python_app/simulation.py": "f4150594f0c225eb46216a712a3d62719af7acb8024bb0fc13840244e432d3bc",
-    "python_app/scenarios.py": "ed96cccb558147737738da2aa9671000069dd26b51dcbdc7a2e4ca15adb24688",
+    "python_app/experiment_inputs.py": "7ac143db91813097ede11067244c759310e035b33021e5451afe684d06e97c3f",
+    "python_app/simulation.py": "5569816d4862db1bb782ce121b13777d629730da60a4bf32de61ee8a137f5fff",
+    "python_app/scenarios.py": "84d20bcecdca5d0d09e2536688693ca0a9708ee3d9b34e2c6d311ec8028e60b3",
     "python_app/c_bridge.py": "e8f443b4d23f937e0329b8bc9b32e47c849a23f0b04190fc3a31e33a2f0cb542",
     "data/ankara_merkez.json.gz": "9462b81dd19b79fafebf754e4933a11fc6881549365cc6f19ac5653966be8ae2",
     "data/ankara_yenimahalle.json": "657e080e23c846bc0d113407723f15b86689d946ae484ce10c2eb9790cde83a5",
     "python_app/build_engine.py": "c8cb0ceab7e4e50570cade50ce00376f1e0a1b167d754cab685ba1c4c205588b",
-    "sort_results.csv": "f399e352d971ec2d5fac118c8bdc5579793bfb40c81a0197a6f45f6e103d4f8c",
-    "search_results.csv": "d32bfdb91077dbf040d2a85c500da2fc0de1391bd6851407f20acee8f794854b",
-    "pathfinding_results.csv": "bb995c89cb118cb80dc3406419737cae4ef801f7326383744e7a2eb552ee3a24",
-    "dispatch_results.csv": "6fe2500ca30321925c5cbff5061b27c57bcd34bfef840051201a3fe7d419bd6f",
-    "crisis_results.csv": "88a932930dd8d1feacd6d2574950d42601427d82b896474c312b0bac6a0b8348"
-  },
-  "before_trimming_trailing_blank_lines": {
-    "python_app/experiment_inputs.py": "546df2a6fd87a21200023adcbf9d8211d875b37e5e1d5757ae81533fa36adc48"
+    "sort_results.csv": "1277ec3da1ac411cc6cb28184a5e49f218a211e4cfe5c8bea65bc6dfbba81d5a",
+    "search_results.csv": "2b5863bb2b9097d768f253a7060da679b9e7540a89e9e65da1043196332a4707",
+    "pathfinding_results.csv": "1a7ae055d3806dfeb7ec94757c938a2edf802c42426ada0cf498d22b25b12202",
+    "dispatch_results.csv": "1c2ad3dd98f3c000bba22b3744415f60422e78efa4432d37eaecbfba88f6a8b3",
+    "crisis_results.csv": "abe6fc5345d4eb09ea459149fa3a3589c05b51adf45976c9234f07339b1a080c"
   }
 }

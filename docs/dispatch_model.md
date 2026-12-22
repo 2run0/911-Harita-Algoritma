@@ -21,8 +21,16 @@ Kapasite o anda müsait ekip sayısıdır. Gerekli sayıda uygun araç bulunmaya
 
 ## Eşleştirme ve müdahale
 
-Seçilen çağrılar öncelik bonusu eklenmiş puana göre işlenir. Ekipler yol süresi, eşitlikte ekip kimliği ile sıralanır. Boş ekip yoksa daha önce eşleşen çağrıyı başka uygun ekibe taşımaya izin veren bir artırma yolu aranır. Gereken ekip sayısına ulaşılamazsa o çağrı için yapılan tüm eşleştirme değişiklikleri geri alınır. Yer kalırsa yedek adaylara geçilir. Bu işlem toplam yol süresini veya gelecek dakikaların sonuçlarını eniyilemez.
+Greedy ve Knapsack ile seçilen çağrılar öncelik bonusu eklenmiş puana göre işlenir. Ekipler yol süresi, eşitlikte ekip kimliği ile sıralanır. Boş ekip yoksa daha önce eşleşen çağrıyı başka uygun ekibe taşımaya izin veren bir artırma yolu aranır. Gereken ekip sayısına ulaşılamazsa o çağrı için yapılan tüm eşleştirme değişiklikleri geri alınır. Yer kalırsa yedek adaylara geçilir. Bu işlem toplam yol süresini veya gelecek dakikaların sonuçlarını eniyilemez.
 
 İlk gelen ekipler olay yerinde diğerlerini bekler. Varış süresi son ekibin gelişine göre ölçülür. Müdahale aynı anda başlar. Her çağrı bir kez puanlanır ve bir kez tamamlanır. Araçlar kendi merkezlerine ayrı ayrı döner.
 
 Ayrı C deneyinde kapasite toplam süreyi gösterir. Gerçek haritadaki karşılaştırmanın sonuçları [kriz tablosundadır](../benchmarks/results/crisis_results.csv).
+
+## Kesin seçim
+
+Her adım başında bekleyen çağrı sayısı sekizi aşıyorsa Knapsack çalışır. Sayı sekize düştüğünde kesin seçim yeniden devreye girer. Ekip havuzları hizmet türüne göre ayrıdır. Her türde öncelikle karşılanan kritik çağrı sayısı, eşitlikte toplam puan en yüksek olacak şekilde seçim yapılır. Amaç o dakikadaki atamadır.
+
+Her alt kümenin erişebildiği farklı ekip sayısı toplam talebini karşılamalıdır. Bir çağrının tüm ekip yerleri aynı adaylara sahip olduğundan tam çağrılarla yapılan Hall denetimi yeterlidir. Bir küme ancak kendi sınırı ve birer çağrı çıkarılmış tüm alt kümeler geçerliyse kabul edilir. n çağrı ve k ekip için süre O(2ⁿ n(k+1)), alan O(2ⁿ + nk + n) olur. Seçilen çağrılara artırma yollarıyla ekip atanır.
+
+Örnek olarak üç ekipten yalnız ikisi sahaya ulaşabilsin. 401 puanlı çağrı bu iki ekibi birlikte, 301 puanlı iki çağrı ise her biri farklı bir ekibi istesin. Kapasiteyi üç alan Knapsack ilk çağrı ile tekli çağrılardan birini seçer. Eşleştirmede 401 puan gerçekleşir. Kesin seçim iki tekli çağrıya 602 puan kazandırır. Bu örnek [otomatik testte](../tests/test_dispatch_metrics.py) denetlenir.

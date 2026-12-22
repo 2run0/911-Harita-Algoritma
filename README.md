@@ -75,7 +75,9 @@ Benchmark sonuçları `benchmarks/results/` dizininde tutulur; betiklerin tekrar
 - 100'den fazla çağrı bekliyorsa hesaplama arka planda yapılır. Adım tamamlanana kadar yeni olay girişi kapalıdır. Haritayı sürükleyebilir ve yakınlaştırabilirsiniz.
 - **Geçmiş** tamamlanan çağrıları listeler. Numara araması kaydın bulunduğu sekmeyi açar. Kritik filtresi kaydı gizliyorsa kaldırılır.
 - **Katmanlar → Graf görünümü** açıkken kavşağın üzerine gelerek yönleri ve geçiş sürelerini inceleyin. **Seçili ekibi takip et** ekibi görünür tutar. Elle sürüklemek takibi kapatır.
-- **Sonuç → Algoritma ölçümleri** sıralama, ekip seçimi, toplu Dijkstra, aday, görev ve yeniden rota hesaplarını kullanılan yönteme göre ayırır. Yöntem değişikliği geçmiş ölçümleri değiştirmez. Önbellekten gelen yanıtlar yeni tarama sayılmaz.
+- **Kaynak Atama → Kesin** en fazla sekiz bekleyen çağrıda ekip çakışmalarını seçim sırasında çözer. Daha büyük kuyrukta Knapsack DP kullanır.
+- **Sıralama · Merge / Heap** deneyinde altı girdi dağılımı seçilebilir.
+- **Sonuç → Algoritma ölçümleri** adım toplamını, hazırlığı, yardımcı Merge sıralamasını ve eşleştirmeyi gösterir. Ana sıralama, ekip seçimi, toplu Dijkstra, aday, görev ve yeniden rota hesaplarını kullanılan yönteme göre ayırır. Yöntem değişikliği geçmiş ölçümleri değiştirmez. Önbellekten gelen yanıtlar yeni tarama sayılmaz.
 - **Karar adımları** sekiz veya daha az bekleyen çağrıyla başlayan turlarda, ekip uygunluğunu dikkate alan en iyi seçimle karşılaştırma yapar. Önce kritik çağrı sayısı, ardından puan değerlendirilir.
 - Haritadan çağrı açmadan önce türü, önceliği ve gereken ekip sayısını seçin. **Yalnız kritik** ile önceliği 5 olan çağrıları süzebilirsiniz.
 - **+1 Dk** ile atama yapıldıktan sonra **Karar adımları** son turdaki sıralamayı, ilk seçimi ve ekip eşleştirmesini gösterir. Açıldığında simülasyon duraklar.

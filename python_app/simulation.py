@@ -102,6 +102,7 @@ def exact_assignment(calls, options, assigned):
     # Her çağrının özdeş ekip yuvaları aynı komşulara sahip olduğundan
     # Hall koşulunu tam çağrı alt kümeleri üzerinde sınamak yeterlidir.
     feasible = [True] * (1 << len(calls))
+    best_mask = 0
     best = actual = (0, 0.0)
     for mask in range(1, len(feasible)):
         group = [c for i, c in enumerate(calls) if mask & (1 << i)]
@@ -111,10 +112,12 @@ def exact_assignment(calls, options, assigned):
             feasible[mask ^ (1 << i)] for i in range(len(calls)) if mask & (1 << i))
         if feasible[mask]:
             score = (sum(c["oncelik"] == 5 for c in group), sum(c["puan"] for c in group))
-            best = max(best, score)
+            if score > best:
+                best, best_mask = score, mask
             if all(c["id"] in assigned for c in group):
                 actual = max(actual, score)
-    return {"best": best, "actual": actual,
+    return {"selected": [c["id"] for i, c in enumerate(calls) if best_mask & (1 << i)],
+            "best": best, "actual": actual,
             "gap": 100 * (best[1] - actual[1]) / best[1] if best[1] and best[0] == actual[0] else None}
 
 
@@ -251,6 +254,11 @@ class SimulationEngine:
             "son_rota_ms": 0.0,
             "toplam_taranan_dugum": 0,
             "toplam_sort_ms": 0.0,
+            "toplam_adim_ms": 0.0,
+            "son_adim_ms": 0.0,
+            "toplam_hazirlik_ms": 0.0,
+            "toplam_yardimci_sort_ms": 0.0,
+            "toplam_eslestirme_ms": 0.0,
             "yeniden_rotalama": 0,
         }
         self.route_metrics = {k: {"runs": 0, "nodes": 0, "ms": 0.0, "hits": 0}
@@ -274,8 +282,8 @@ class SimulationEngine:
 
     def set_dispatch_algo(self, algorithm: str) -> None:
         key = algorithm.lower()
-        if key not in DISPATCH_ALGORITHMS:
-            raise ValueError(f"Bilinmeyen atama algoritması: {algorithm} (greedy/knapsack)")
+        if key != "exact" and key not in DISPATCH_ALGORITHMS:
+            raise ValueError(f"Bilinmeyen atama algoritması: {algorithm} (greedy/knapsack/exact)")
         self.dispatch_algo = key
 
     def set_algorithm(self, algorithm: str) -> None:
@@ -577,6 +585,9 @@ class SimulationEngine:
             elapsed_ms = (time.perf_counter() - start) * 1000.0
             self._measure_route("bulk", visited_count, elapsed_ms)
             self._all_dist_cache[src] = dist_arr
+        else:
+            self.route_metrics["bulk"]["hits"] += 1
+            self._method_row("dijkstra", "bulk")["hits"] += 1
         cost_min = dist_arr[dst]
         if cost_min < 0.0:
             return -1
@@ -636,11 +647,14 @@ class SimulationEngine:
     # ------------------------------------------------------------------ tick döngüsü
     def tick(self) -> list[dict]:
         """Simülasyonu 1 sanal dakika ilerletir; bu tick'te olan durum geçişlerini döndürür."""
+        started = time.perf_counter()
         first_event = len(self.events)
         self.now += 1
         self._advance_vehicles()
         self._prioritize()
         self._dispatch()
+        self._stats["son_adim_ms"] = (time.perf_counter() - started) * 1000
+        self._stats["toplam_adim_ms"] += self._stats["son_adim_ms"]
         return self.events[first_event:]
 
     def run(self, ticks: int) -> None:
@@ -744,6 +758,12 @@ class SimulationEngine:
                 self._set_path(vehicle, [])
                 vehicle.visited_nodes = []
 
+    def _record_phase(self, method, purpose, counter, elapsed):
+        row = self._method_row(method, purpose)
+        row["runs"] += 1
+        row["ms"] += elapsed
+        self._stats[counter] += elapsed
+
     def _prioritize(self) -> None:
         if not self.pending:
             return
@@ -751,12 +771,13 @@ class SimulationEngine:
         scored = compute_scores(self.pending, self.now, self.w_oncelik, self.w_bekleme)
         # C Call yapısı yalnız sıralama alanlarını taşır. Ek verileri kimlikle koru.
         original = {c["id"]: c for c in self.pending}
-        self.pending = [{**original[c["id"]], **c} for c in SORT_ALGORITHMS[self.sort_algo](scored)]
-        elapsed = (time.perf_counter() - start) * 1000.0
-        self._stats["toplam_sort_ms"] += elapsed
-        row = self._method_row(self.sort_algo, "sort")
-        row["runs"] += 1
-        row["ms"] += elapsed
+        sort_start = time.perf_counter()
+        ordered = SORT_ALGORITHMS[self.sort_algo](scored)
+        elapsed = (time.perf_counter() - sort_start) * 1000
+        self.pending = [{**original[c["id"]], **c} for c in ordered]
+        prep = (time.perf_counter() - start) * 1000 - elapsed
+        self._record_phase("engine", "prep", "toplam_hazirlik_ms", prep)
+        self._record_phase(self.sort_algo, "sort", "toplam_sort_ms", elapsed)
 
     def _station_components(self) -> list[int]:
         """Bir merkeze hem gidiş hem dönüşü olan kavşakları bir kez etiketle."""
@@ -797,6 +818,9 @@ class SimulationEngine:
         self._blocked_calls.clear()
         assigned = set()
         snapshot = [dict(c) for c in self.pending]
+        method = self.dispatch_algo
+        if method == "exact" and len(snapshot) > 8:
+            method = "knapsack"
         candidates = {}
         choices = set()
         for tur in TURLER:
@@ -808,6 +832,8 @@ class SimulationEngine:
                 for c in calls:
                     self._dispatch_reasons[c["id"]] = "Müsait ekip yok."
                 continue
+            prepare_start = time.perf_counter()
+            route_before = self._stats["toplam_rota_ms"]
             sources = {v.mevcut_node_id for v in fleet}
             bulk = (self._custom_travel_time_fn is None and self.csr_graph is not None
                     and len(calls) * len(sources) >= 16)
@@ -852,23 +878,26 @@ class SimulationEngine:
                     del options[cid]
                     continue
                 items.append(dict(c))
+            costs = [item["ekip_ihtiyaci"] for item in items]
+            if method != "exact":
+                bonus = sum(item["puan"] for item in items) + 1
+                for item, cost in zip(items, costs):
+                    if item["oncelik"] == 5:
+                        item["puan"] += bonus * (cost if method == "greedy" else 1)
+            prep = (time.perf_counter() - prepare_start) * 1000
+            prep -= self._stats["toplam_rota_ms"] - route_before
+            self._record_phase("engine", "eligibility", "toplam_hazirlik_ms", prep)
             if not items:
                 continue
-
-            costs = [item["ekip_ihtiyaci"] for item in items]
-            # Kritik sınıf, değişken maliyetlerde de önce gelir.
-            bonus = sum(item["puan"] for item in items) + 1
-            for item, cost in zip(items, costs):
-                if item["oncelik"] == 5:
-                    item["puan"] += bonus * (cost if self.dispatch_algo == "greedy" else 1)
             start = time.perf_counter()
-            _, flags = DISPATCH_ALGORITHMS[self.dispatch_algo](items, costs, len(fleet))
+            if method == "exact":
+                selected = set(exact_assignment(items, options, set())["selected"])
+                flags = [item["id"] in selected for item in items]
+            else:
+                _, flags = DISPATCH_ALGORITHMS[method](items, costs, len(fleet))
             elapsed = (time.perf_counter() - start) * 1000
-            row = self._method_row(self.dispatch_algo, "dispatch")
-            row["runs"] += 1
-            row["ms"] += elapsed
+            self._record_phase(method, "dispatch", "toplam_dispatch_ms", elapsed)
             self._stats["dispatch_cagrisi"] += 1
-            self._stats["toplam_dispatch_ms"] += elapsed
             self._stats["son_dispatch_ms"] = elapsed
             chosen = [item for item, flag in zip(items, flags) if flag]
             reserve = [item for item, flag in zip(items, flags) if not flag and item["puan"] > 0]
@@ -888,8 +917,17 @@ class SimulationEngine:
                 return False
 
             by_id = {c["id"]: c for c in calls}
-            for batch in (chosen, reserve):
-                for item in merge_sort(batch):
+            ordered_batches = []
+            for batch in ((chosen,) if method == "exact" else (chosen, reserve)):
+                if len(batch) > 1:
+                    start = time.perf_counter()
+                    batch = merge_sort(batch)
+                    self._record_phase("merge", "aux_sort", "toplam_yardimci_sort_ms",
+                                       (time.perf_counter() - start) * 1000)
+                ordered_batches.append(batch)
+            start = time.perf_counter()
+            for batch in ordered_batches:
+                for item in batch:
                     cid = item["id"]
                     need = by_id[cid]["ekip_ihtiyaci"]
                     if len(fleet) - len(matches) < need:
@@ -903,17 +941,19 @@ class SimulationEngine:
             for v in fleet:
                 if v.id in matches:
                     teams.setdefault(matches[v.id], []).append(v)
+            self._record_phase("engine", "matching", "toplam_eslestirme_ms",
+                               (time.perf_counter() - start) * 1000)
             for cid, team in teams.items():
                 call = by_id[cid]
                 routes = [self.compute_route(v.mevcut_node_id, call["node_id"]) for v in team]
                 if len(team) == call["ekip_ihtiyaci"] and all(route[1] for route in routes):
-                    self._assign(team, call, routes)
+                    self._assign(team, call, routes, method)
                     assigned.add(cid)
             for cid in options.keys() - assigned:
                 self._dispatch_reasons[cid] = "Uygun ekipler diğer çağrılara ayrıldı."
         if snapshot:
             self.last_decision = {
-                "tick": self.now, "sort": self.sort_algo, "dispatch": self.dispatch_algo,
+                "tick": self.now, "sort": self.sort_algo, "dispatch": method,
                 "route": self.route_algo, "calls": snapshot, "candidates": candidates,
                 "reference": exact_assignment(snapshot, candidates, assigned),
                 "chosen": choices, "reasons": dict(self._dispatch_reasons),
@@ -921,9 +961,10 @@ class SimulationEngine:
             }
         self.pending = [c for c in self.pending if c["id"] not in assigned]
 
-    def _assign(self, team, call, routes):
-        explanation = ("Knapsack DP · Çağrı puanı" if self.dispatch_algo == "knapsack"
-                       else "Greedy · Puan / ekip")
+    def _assign(self, team, call, routes, method):
+        explanation = {"knapsack": "Knapsack DP · Çağrı puanı",
+                       "greedy": "Greedy · Puan / ekip",
+                       "exact": "Kesin çözüm · Uygun ekipler"}[method]
         if call["oncelik"] == 5:
             explanation = explanation.split(" · ")[0] + " · Kritik"
         for vehicle, (duration, route_nodes, visited_nodes) in zip(team, routes):

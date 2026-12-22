@@ -378,7 +378,10 @@ def run_crisis_ab_comparison(
                     "ortalama_taranan_dugum": st["ortalama_taranan_dugum"],
                     "toplam_dispatch_ms": st["toplam_dispatch_ms"],
                     "toplam_rota_ms": st["toplam_rota_ms"],
-                    "toplam_c_ms": total_c_ms,
+                    "toplam_c_ms": total_c_ms,  # Eski istemciler için köprü dahil süre
+                    **{k: st[k] for k in ("toplam_adim_ms", "toplam_hazirlik_ms",
+                                           "toplam_yardimci_sort_ms", "toplam_eslestirme_ms",
+                                           "toplam_sort_ms")},
                     "yeniden_rotalama": st.get("yeniden_rotalama", 0),
                 }
             )

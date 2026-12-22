@@ -27,6 +27,7 @@ def main():
                     "kritik_bekleyen": run["kritik_bekleyen"], "atanan_puan": run["kurtarilan_saf_puan"],
                     "tamamlanan_puan": run["tamamlanan_saf_puan"],
                     "ort_varis_dk": round(run["ortalama_varis_dk"], 3) if run["varan"] else "",
+                    **{k: round(v, 4) for k, v in run.items() if k.endswith("_ms") and k != "toplam_c_ms"},
                     "taranan": run["toplam_taranan_dugum"],
                     **{f"{kind}_{field}": round(value, 4) for kind, metrics in run["route_metrics"].items()
                        for field, value in metrics.items()},

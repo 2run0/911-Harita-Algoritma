@@ -28,9 +28,13 @@ def sort_repeats(n: int) -> int:
     return 5
 
 
-def ihbar_uret(n: int, seed: int = 42) -> list[dict]:
+DISTRIBUTIONS = {"random": "Rastgele", "sorted": "Sıralı", "reverse": "Ters sıralı",
+                 "equal": "Eşit puan", "almost": "Neredeyse sıralı", "critical": "Kritik ağırlıklı"}
+
+
+def ihbar_uret(n: int, seed: int = 42, distribution: str = "random") -> list[dict]:
     rng = random.Random(seed)
-    return [
+    calls = [
         {
             "id": i,
             "node_id": rng.randrange(42_325),
@@ -41,6 +45,22 @@ def ihbar_uret(n: int, seed: int = 42) -> list[dict]:
         }
         for i in range(n)
     ]
+    if distribution not in DISTRIBUTIONS:
+        raise ValueError(distribution)
+    if distribution in ("sorted", "reverse", "almost"):
+        calls.sort(key=lambda c: c["puan"], reverse=distribution != "reverse")
+        if distribution == "almost" and n > 1:
+            for _ in range(max(1, n // 100)):
+                i, j = rng.sample(range(n), 2)
+                calls[i], calls[j] = calls[j], calls[i]
+    elif distribution == "equal":
+        for c in calls:
+            c["puan"] = 500.0
+    elif distribution == "critical":
+        for i, c in enumerate(calls):
+            c["oncelik"] = 5 if i % 5 else rng.randint(1, 4)
+            c["puan"] = 100.0 * c["oncelik"] + rng.randrange(100)
+    return calls
 
 
 def search_repeats(n: int) -> int:

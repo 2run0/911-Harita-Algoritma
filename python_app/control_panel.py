@@ -321,7 +321,8 @@ class BenchmarkWorker(QThread):
     completed = pyqtSignal(dict)
     failed = pyqtSignal(str)
 
-    def __init__(self, suite_key: str, map_data: dict, parent=None):
+    def __init__(self, suite_key: str, map_data: dict, parent=None, distribution="random"):
+        self.distribution = distribution
         super().__init__(parent)
         self.suite_key = suite_key
         self.map_data = map_data
@@ -351,7 +352,7 @@ class BenchmarkWorker(QThread):
         total = len(BOYUTLAR_BENCHMARK) * 2
         done = 0
         for n in BOYUTLAR_BENCHMARK:
-            source = experiments.ihbar_uret(n)
+            source = experiments.ihbar_uret(n, distribution=self.distribution)
             for algo, sorter in algorithms:
                 tracemalloc.start()
                 try:
@@ -376,7 +377,7 @@ class BenchmarkWorker(QThread):
             "label_a": "Merge Sort (Kararlı)",
             "label_b": "Heap Sort (Yerinde)",
             "summary": (
-                f"50.000 çağrı · Merge Sort: {durations[0][-1]:.3f} ms ({memory[0][-1]:.2f} MiB)  │  "
+                f"{experiments.DISTRIBUTIONS[self.distribution]} · 50.000 çağrı · Merge Sort: {durations[0][-1]:.3f} ms ({memory[0][-1]:.2f} MiB)  │  "
                 f"Heap Sort: {durations[1][-1]:.3f} ms ({memory[1][-1]:.2f} MiB)"
             ),
         }
@@ -1995,7 +1996,8 @@ class ControlPanel(QWidget):
         self.sort_combo = QComboBox()
         self.sort_combo.addItems(["Merge Sort (Kararlı)", "Heap Sort (Yerinde)"])
         self.dispatch_combo = QComboBox()
-        self.dispatch_combo.addItems(["Knapsack DP · Puan", "Greedy · Puan / ekip"])
+        self.dispatch_combo.addItems(["Knapsack DP · Puan", "Greedy · Puan / ekip",
+                                      "Kesin (≤8) · Üzeri DP"])
         self.route_combo = QComboBox()
         self.route_combo.addItems(["A* (Haversine Sezgisel)", "Dijkstra (CSR + Min-Heap)"])
         algo_form.addRow("Öncelik Sıralaması", self.sort_combo)
@@ -2143,6 +2145,12 @@ class ControlPanel(QWidget):
         self.bench_button = QPushButton("Analizi Çalıştır")
         self.bench_button.setObjectName("primaryButton")
         b_ctrl.addWidget(self.bench_suite_combo, 3)
+        self.distribution_combo = QComboBox()
+        for key, label in experiments.DISTRIBUTIONS.items():
+            self.distribution_combo.addItem(label, key)
+        self.bench_suite_combo.currentIndexChanged.connect(
+            lambda _: self.distribution_combo.setVisible(self.bench_suite_combo.currentData() == "sort"))
+        b_ctrl.addWidget(self.distribution_combo, 2)
         b_ctrl.addWidget(self.bench_button, 2)
         bench_v.addLayout(b_ctrl)
 
@@ -2480,11 +2488,11 @@ class ControlPanel(QWidget):
         for key, count, metric in (("bekleme", "atanan", "ortalama_bekleme_dk"),
                                    ("varis", "varan", "ortalama_varis_dk")):
             values[key].setText(f"{st[metric]:.1f} dk".replace(".", ",") if st[count] else "—")
-        names = {"merge": "Merge Sort", "heap": "Heap Sort", "knapsack": "Knapsack DP",
+        names = {"merge": "Merge Sort", "heap": "Heap Sort", "knapsack": "Knapsack DP", "exact": "Kesin",
                  "greedy": "Greedy", "astar": "A*", "dijkstra": "Dijkstra"}
         def measured_methods(stats):
             used = list(dict.fromkeys(row["method"] for row in stats["method_metrics"]
-                                      if row["purpose"] != "bulk" and row["runs"]))
+                                      if row["purpose"] in ("sort", "dispatch", "mission", "candidate", "reroute") and row["runs"]))
             return " · ".join(names[k] for k in used) or "Henüz ölçüm yok"
 
         methods = measured_methods(st)
@@ -2502,16 +2510,22 @@ class ControlPanel(QWidget):
 
     def _route_details(self):
         dialog = QDialog(self)
-        rows = self.engine.get_stats()["method_metrics"]
+        stats = self.engine.get_stats()
+        rows = stats["method_metrics"]
         dialog.setWindowTitle("Algoritma ölçümleri · Mevcut operasyon")
         layout = QVBoxLayout(dialog)
+        layout.addWidget(QLabel(f"Simülasyon adımları toplamı {stats['toplam_adim_ms']:.2f} ms"
+                                f"   ·   Son adım {stats['son_adim_ms']:.2f} ms"))
         table = QTableWidget(len(rows), 6)
         table.verticalHeader().hide()
         table.setHorizontalHeaderLabels(["Yöntem", "İşlem", "Hesap", "Önbellek", "Kavşak", "Süre (ms)"])
         table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        methods = {"astar": "A*", "dijkstra": "Dijkstra", "knapsack": "Knapsack DP",
+        methods = {"astar": "A*", "dijkstra": "Dijkstra", "knapsack": "Knapsack DP", "exact": "Kesin",
                    "greedy": "Greedy", "merge": "Merge Sort", "heap": "Heap Sort"}
-        purposes = {"bulk": "Toplu uygunluk", "candidate": "Aday ekip", "mission": "Görev ve dönüş",
+        methods["engine"] = "Simülasyon"
+        purposes = {"prep": "Puan ve hazırlık", "eligibility": "Ekip uygunluğu",
+                    "matching": "Eşleştirme", "aux_sort": "Yardımcı sıra",
+                    "bulk": "Toplu uygunluk", "candidate": "Aday ekip", "mission": "Görev ve dönüş",
                     "reroute": "Yeniden rota", "sort": "Sıralama", "dispatch": "Seçim"}
         for i, row in enumerate(rows):
             route = row["purpose"] in self.engine.route_metrics
@@ -2718,7 +2732,7 @@ class ControlPanel(QWidget):
 
     def _on_algo_changed(self):
         sort_key = "merge" if self.sort_combo.currentIndex() == 0 else "heap"
-        dispatch_key = "knapsack" if self.dispatch_combo.currentIndex() == 0 else "greedy"
+        dispatch_key = ("knapsack", "greedy", "exact")[self.dispatch_combo.currentIndex()]
         route_key = "astar" if self.route_combo.currentIndex() == 0 else "dijkstra"
         self.engine.set_sort_algo(sort_key)
         self.engine.set_dispatch_algo(dispatch_key)
@@ -2816,7 +2830,7 @@ class ControlPanel(QWidget):
         footer.addStretch()
         footer.addWidget(close)
         layout.addLayout(footer)
-        names = {"merge": "Merge Sort", "heap": "Heap Sort", "knapsack": "Knapsack DP",
+        names = {"merge": "Merge Sort", "heap": "Heap Sort", "knapsack": "Knapsack DP", "exact": "Kesin",
                  "greedy": "Greedy", "astar": "A*", "dijkstra": "Dijkstra"}
         titles = ["Sıralama", "Kaynak seçimi", "Ekip ve rota"]
         headers = [("Öncelik", "Bekleme", "Puan"), ("Puan", "Ekip ihtiyacı", "İlk seçim"),
@@ -2950,7 +2964,7 @@ class ControlPanel(QWidget):
         self.scenario_combo.blockSignals(False)
 
         sort_key = "merge" if self.sort_combo.currentIndex() == 0 else "heap"
-        dispatch_key = "knapsack" if self.dispatch_combo.currentIndex() == 0 else "greedy"
+        dispatch_key = ("knapsack", "greedy", "exact")[self.dispatch_combo.currentIndex()]
         route_key = "astar" if self.route_combo.currentIndex() == 0 else "dijkstra"
         self.engine = self._create_engine(sort_key, dispatch_key, route_key)
         self._build_vehicle_codes()
@@ -3406,12 +3420,16 @@ class ControlPanel(QWidget):
                 f"{delta:+,}",
             ),
             (
-                "Ölçülen süre",
+                "Sıra + seçim + rota",
                 f"{ra['toplam_c_ms']:.1f} ms",
                 f"{rb['toplam_c_ms']:.1f} ms",
                 f"{rb['toplam_c_ms'] - ra['toplam_c_ms']:+.1f} ms",
             ),
         ]
+        for key, label in (("toplam_hazirlik_ms", "Hazırlık"), ("toplam_yardimci_sort_ms", "Yardımcı sıra"),
+                           ("toplam_eslestirme_ms", "Eşleştirme"), ("toplam_adim_ms", "Adımlar toplamı")):
+            left, right = ra[key], rb[key]
+            rows.append((label, f"{left:.2f} ms", f"{right:.2f} ms", f"{right-left:+.2f} ms"))
         for key, label in (("bulk", "Toplu Dijkstra"), ("candidate", "Aday taraması"),
                            ("mission", "Görev taraması"), ("reroute", "Yeniden rota")):
             left, right = (r["route_metrics"][key]["nodes"] for r in (ra, rb))
@@ -3474,7 +3492,7 @@ class ControlPanel(QWidget):
         if self.worker is not None and self.worker.isRunning():
             return
         suite_key = str(self.bench_suite_combo.currentData())
-        self.worker = BenchmarkWorker(suite_key, self._map_data, self)
+        self.worker = BenchmarkWorker(suite_key, self._map_data, self, self.distribution_combo.currentData())
         self.worker.progress.connect(self.progress.setValue)
         self.worker.completed.connect(self._benchmark_done)
         self.worker.failed.connect(self._benchmark_failed)

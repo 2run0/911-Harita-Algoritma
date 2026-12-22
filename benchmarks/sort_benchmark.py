@@ -19,7 +19,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from python_app.experiment_inputs import sort_repeats as repeats_for, ihbar_uret
-from python_app.experiment_inputs import measure, BATCHES
+from python_app.experiment_inputs import measure, BATCHES, DISTRIBUTIONS
 from python_app.c_bridge import (
     Call,
     bench_sort,
@@ -119,41 +119,42 @@ def main() -> int:
     call_bytes = ctypes.sizeof(Call)
     rows: list[dict] = []
 
-    for n in BOYUTLAR:
-        source = ihbar_uret(n)
-        reps = repeats_for(n)
-        for name, code, sorter in (("Merge Sort", 0, merge_sort), ("Heap Sort", 1, heap_sort)):
-            c_ms, c_ms_sd = measure(bench_sort, code, source, repeats=reps)
+    for distribution in DISTRIBUTIONS:
+        for n in BOYUTLAR:
+            source = ihbar_uret(n, TOHUM, distribution)
+            reps = repeats_for(n)
+            for name, code, sorter in (("Merge Sort", 0, merge_sort), ("Heap Sort", 1, heap_sort)):
+                c_ms, c_ms_sd = measure(bench_sort, code, source, repeats=reps)
 
-            tracemalloc.start()
-            ordered = sorter(source)
-            _, py_peak = tracemalloc.get_traced_memory()
-            tracemalloc.stop()
+                tracemalloc.start()
+                ordered = sorter(source)
+                _, py_peak = tracemalloc.get_traced_memory()
+                tracemalloc.stop()
 
-            arr_check = calls_to_array(ordered)
-            is_sorted = int(engine.is_sorted_calls(arr_check, len(ordered)))
-            c_extra_bytes = n * call_bytes if code == 0 else 0
-            total_kb = (py_peak + c_extra_bytes) / 1024.0
+                arr_check = calls_to_array(ordered)
+                is_sorted = int(engine.is_sorted_calls(arr_check, len(ordered)))
+                c_extra_bytes = n * call_bytes if code == 0 else 0
+                total_kb = (py_peak + c_extra_bytes) / 1024.0
 
-            rows.append(
-                {
-                    "algoritma": name,
-                    "n": n,
-                    "tekrar": reps,
-                    "paket": BATCHES,
-                    "c_ms_sd": f"{c_ms_sd:.6f}",
-                    "sure_ms": f"{c_ms:.6f}",
-                    "c_ek_bellek_kb": f"{c_extra_bytes / 1024.0:.2f}",
-                    "tepe_bellek_kb": f"{total_kb:.2f}",
-                    "sirali_dogru": is_sorted,
-                    "kararlilik_ihlali": kararlilik_ihlali(source, ordered),
-                }
-            )
-            print(f"[sort] {name:10s} n={n:6d} reps={reps:3d} -> {c_ms:.5f} ms | {total_kb:.1f} KB | ok={is_sorted}")
+                rows.append(
+                    {
+                        "dagilim": distribution, "algoritma": name,
+                        "n": n,
+                        "tekrar": reps,
+                        "paket": BATCHES,
+                        "c_ms_sd": f"{c_ms_sd:.6f}",
+                        "sure_ms": f"{c_ms:.6f}",
+                        "c_ek_bellek_kb": f"{c_extra_bytes / 1024.0:.2f}",
+                        "tepe_bellek_kb": f"{total_kb:.2f}",
+                        "sirali_dogru": is_sorted,
+                        "kararlilik_ihlali": kararlilik_ihlali(source, ordered),
+                    }
+                )
+                print(f"[sort/{distribution}] {name:10s} n={n:6d} reps={reps:3d} -> {c_ms:.5f} ms | {total_kb:.1f} KB | ok={is_sorted}")
 
     csv_path = OUT / "sort_results.csv"
     fieldnames = [
-        "algoritma",
+        "dagilim", "algoritma",
         "n",
         "tekrar", "paket", "c_ms_sd",
         "sure_ms",
@@ -167,7 +168,7 @@ def main() -> int:
         writer.writeheader()
         writer.writerows(rows)
 
-    plot_results(rows)
+    plot_results([r for r in rows if r["dagilim"] == "random"])
     print(f"Sıralama benchmark çıktıları yazıldı: {OUT}")
     return 0
 
