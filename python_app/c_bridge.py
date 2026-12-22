@@ -17,6 +17,10 @@ GREEDY = 0
 KNAPSACK_DP = 1
 DIJKSTRA = 0
 ASTAR = 1
+LINEAR_SEARCH = 0
+BINARY_SEARCH = 1
+SORT_AND_BINARY_SEARCH = 2
+CLOSED_EDGE_WEIGHT = 1e9
 
 
 class Call(ctypes.Structure):
@@ -142,6 +146,51 @@ def load_engine():
         ctypes.POINTER(ctypes.c_int32),
     ]
     engine.bench_pathfinding.restype = ctypes.c_double
+
+    engine.dijkstra_all_csr.argtypes = [
+        ctypes.POINTER(ctypes.c_int32),
+        ctypes.POINTER(ctypes.c_int32),
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.c_int32,
+        ctypes.c_int32,
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.POINTER(ctypes.c_int32),
+    ]
+    engine.dijkstra_all_csr.restype = ctypes.c_int32
+
+    # --- Arama: searching.c ---
+    engine.linear_search_call_by_id.argtypes = [
+        ctypes.POINTER(Call),
+        ctypes.c_int32,
+        ctypes.c_int32,
+        ctypes.POINTER(ctypes.c_int32),
+    ]
+    engine.linear_search_call_by_id.restype = ctypes.c_int32
+
+    engine.sort_calls_by_id.argtypes = [ctypes.POINTER(Call), ctypes.c_int32]
+    engine.sort_calls_by_id.restype = None
+
+    engine.is_sorted_calls_by_id.argtypes = [ctypes.POINTER(Call), ctypes.c_int32]
+    engine.is_sorted_calls_by_id.restype = ctypes.c_int32
+
+    engine.binary_search_call_by_id.argtypes = [
+        ctypes.POINTER(Call),
+        ctypes.c_int32,
+        ctypes.c_int32,
+        ctypes.POINTER(ctypes.c_int32),
+    ]
+    engine.binary_search_call_by_id.restype = ctypes.c_int32
+
+    engine.bench_search.argtypes = [
+        ctypes.c_int32,
+        ctypes.POINTER(Call),
+        ctypes.c_int32,
+        ctypes.POINTER(ctypes.c_int32),
+        ctypes.c_int32,
+        ctypes.c_int32,
+        ctypes.POINTER(ctypes.c_uint64),
+    ]
+    engine.bench_search.restype = ctypes.c_double
 
     _ENGINE = engine
     return engine
@@ -289,7 +338,7 @@ class CSRGraph:
                 lat_list[idx] = float(node.get("lat", 0.0))
                 lon_list[idx] = float(node.get("lon", 0.0))
 
-        adj: list[list[tuple[int, float]]] = [[] for _ in range(self.n)]
+        adj_maps: list[dict[int, float]] = [{} for _ in range(self.n)]
         max_speed_kmh = 50.0
         for edge in edges:
             u = int(edge["u"])
@@ -299,6 +348,12 @@ class CSRGraph:
             dist_m = float(edge.get("mesafe_m", edge.get("weight", 1.0)))
             speed_kmh = float(edge.get("hiz_kmh", 50.0))
             traffic = float(edge.get("trafik", 1.0))
+            if "time_s" in edge and "mesafe_m" not in edge:
+                time_s = float(edge["time_s"])
+                if time_s > 1e-6 and dist_m > 0.0:
+                    implied_kmh = (dist_m / time_s) * 3.6
+                    if implied_kmh > speed_kmh:
+                        speed_kmh = implied_kmh
             if speed_kmh > max_speed_kmh:
                 max_speed_kmh = speed_kmh
             if weight_mode == "time_min":
@@ -310,27 +365,89 @@ class CSRGraph:
                 weight = max(0.0, dist_m)
             else:
                 raise ValueError(f"Bilinmeyen weight_mode: {weight_mode}")
-            adj[u].append((v, weight))
+            prev_uv = adj_maps[u].get(v)
+            if prev_uv is None or weight < prev_uv:
+                adj_maps[u][v] = weight
             if undirected or edge.get("oneway") is False:
-                adj[v].append((u, weight))
+                prev_vu = adj_maps[v].get(u)
+                if prev_vu is None or weight < prev_vu:
+                    adj_maps[v][u] = weight
 
         row_ptr = [0] * (self.n + 1)
         col_idx: list[int] = []
         weights: list[float] = []
+        edge_index: dict[tuple[int, int], int] = {}
         for u in range(self.n):
             row_ptr[u] = len(col_idx)
-            for v, weight in adj[u]:
+            for v, weight in adj_maps[u].items():
+                edge_index[(u, v)] = len(col_idx)
                 col_idx.append(v)
                 weights.append(weight)
         row_ptr[self.n] = len(col_idx)
 
         self.m = len(col_idx)
         self.heuristic_scale = 1.0 if weight_mode == "distance_m" else 60.0 / (max_speed_kmh * 1000.0)
+        self._base_weights = list(weights)
+        self._edge_index = edge_index
+        self._modified_edges: dict[tuple[int, int], float] = {}
         self.row_ptr = (ctypes.c_int32 * (self.n + 1))(*row_ptr)
         self.col_idx = (ctypes.c_int32 * self.m)(*col_idx)
         self.weights = (ctypes.c_double * self.m)(*weights)
         self.lat = (ctypes.c_double * self.n)(*lat_list)
         self.lon = (ctypes.c_double * self.n)(*lon_list)
+        self._path_buf = (ctypes.c_int32 * max(1, self.n))()
+        self._visited_buf = (ctypes.c_int32 * max(1, self.n))()
+        self._dist_all_buf = (ctypes.c_double * max(1, self.n))()
+
+    def has_edge(self, u: int, v: int) -> bool:
+        return (int(u), int(v)) in self._edge_index
+
+    def neighbors_of(self, u: int) -> list[int]:
+        u = int(u)
+        if not (0 <= u < self.n):
+            return []
+        start = self.row_ptr[u]
+        end = self.row_ptr[u + 1]
+        return self.col_idx[start:end]
+
+    def set_edge_multiplier(
+        self, u: int, v: int, multiplier: float, bidirectional: bool = True
+    ) -> list[tuple[int, int]]:
+        """Kenar ağırlığını sıfır kopyayla O(1) sürede yerinde günceller.
+
+        multiplier <= 0 -> kapalı yol (CLOSED_EDGE_WEIGHT)
+        multiplier == 1 -> orijinal ağırlığa döner
+        multiplier > 1  -> trafik çarpanı (ör. 3.0x yoğun trafik)
+        """
+        u, v = int(u), int(v)
+        mult = float(multiplier)
+        pairs = [(u, v), (v, u)] if bidirectional and u != v else [(u, v)]
+        updated: list[tuple[int, int]] = []
+        for a, b in pairs:
+            idx = self._edge_index.get((a, b))
+            if idx is None:
+                continue
+            if mult <= 0.0:
+                self.weights[idx] = CLOSED_EDGE_WEIGHT
+                self._modified_edges[(a, b)] = 0.0
+            elif abs(mult - 1.0) <= 1e-9:
+                self.weights[idx] = self._base_weights[idx]
+                self._modified_edges.pop((a, b), None)
+            else:
+                self.weights[idx] = self._base_weights[idx] * mult
+                self._modified_edges[(a, b)] = mult
+            updated.append((a, b))
+        return updated
+
+    def reset_all_edges(self) -> int:
+        """Değiştirilmiş tüm kenar ağırlıklarını O(|değişen|) sürede sıfırlar."""
+        count = len(self._modified_edges)
+        for (a, b) in list(self._modified_edges):
+            idx = self._edge_index.get((a, b))
+            if idx is not None:
+                self.weights[idx] = self._base_weights[idx]
+        self._modified_edges.clear()
+        return count
 
 
 def dijkstra_csr(
@@ -341,9 +458,9 @@ def dijkstra_csr(
 ) -> tuple[float, list[int], int | list[int]]:
     """CSR graf üzerinde C Dijkstra. (maliyet, yol, taranan_sayisi_veya_listesi) döner."""
     n = graph.n
-    path_buf = (ctypes.c_int32 * n)()
+    path_buf = graph._path_buf
     path_len = ctypes.c_int32(0)
-    visited_buf = (ctypes.c_int32 * n)() if return_visited_nodes else None
+    visited_buf = graph._visited_buf if return_visited_nodes else None
     visited_count = ctypes.c_int32(0)
     cost = float(
         load_engine().dijkstra_csr(
@@ -359,9 +476,9 @@ def dijkstra_csr(
             ctypes.byref(visited_count),
         )
     )
-    path = [int(path_buf[i]) for i in range(path_len.value)]
+    path = path_buf[: path_len.value]
     if return_visited_nodes:
-        visited = [int(visited_buf[i]) for i in range(visited_count.value)]
+        visited = visited_buf[: visited_count.value]
         return cost, path, visited
     return cost, path, int(visited_count.value)
 
@@ -376,9 +493,9 @@ def astar_csr(
     """CSR graf üzerinde C Haversine A*. (maliyet, yol, taranan_sayisi_veya_listesi) döner."""
     n = graph.n
     scale = graph.heuristic_scale if heuristic_scale is None else float(heuristic_scale)
-    path_buf = (ctypes.c_int32 * n)()
+    path_buf = graph._path_buf
     path_len = ctypes.c_int32(0)
-    visited_buf = (ctypes.c_int32 * n)() if return_visited_nodes else None
+    visited_buf = graph._visited_buf if return_visited_nodes else None
     visited_count = ctypes.c_int32(0)
     cost = float(
         load_engine().astar_csr(
@@ -397,9 +514,9 @@ def astar_csr(
             ctypes.byref(visited_count),
         )
     )
-    path = [int(path_buf[i]) for i in range(path_len.value)]
+    path = path_buf[: path_len.value]
     if return_visited_nodes:
-        visited = [int(visited_buf[i]) for i in range(visited_count.value)]
+        visited = visited_buf[: visited_count.value]
         return cost, path, visited
     return cost, path, int(visited_count.value)
 
@@ -440,3 +557,139 @@ def bench_pathfinding(
     if avg_ms < 0:
         raise ValueError("Pathfinding benchmark başarısız: geçersiz parametre veya bellek hatası.")
     return avg_ms, int(peak_mem.value), int(visited_count.value)
+
+
+def dijkstra_all_csr(graph: CSRGraph, src: int) -> tuple[list[float], int]:
+    """Tek kaynaktan tüm düğümlere C Dijkstra uzaklık dizisini ve taranan düğüm sayısını döndürür."""
+    visited_count = ctypes.c_int32(0)
+    rc = int(
+        load_engine().dijkstra_all_csr(
+            graph.row_ptr,
+            graph.col_idx,
+            graph.weights,
+            graph.n,
+            int(src),
+            graph._dist_all_buf,
+            ctypes.byref(visited_count),
+        )
+    )
+    if rc < 0:
+        raise ValueError(f"dijkstra_all_csr başarısız (src={src}, n={graph.n}).")
+    return graph._dist_all_buf[: graph.n], int(visited_count.value)
+
+
+# ------------------------------------------------------------------ Çağrı Arama (Linear vs Binary Search)
+def sort_calls_by_id(calls: Iterable[Mapping]) -> list[dict]:
+    """Kayıtları C çekirdeğinde ID alanına göre artan sırada yerinde sıralar."""
+    items = list(calls)
+    arr = calls_to_array(items)
+    load_engine().sort_calls_by_id(arr, len(items))
+    return array_to_calls(arr)
+
+
+def is_sorted_calls_by_id(calls: Iterable[Mapping]) -> bool:
+    items = list(calls)
+    arr = calls_to_array(items)
+    return bool(load_engine().is_sorted_calls_by_id(arr, len(items)))
+
+
+def linear_search_call(calls: Sequence[Mapping], target_id: int) -> tuple[int, dict | None, int]:
+    """Sırasız çağrı listesinde C Linear Search ile ID arar. (indeks, kayıt, adım_sayısı) döner."""
+    items = list(calls)
+    arr = calls_to_array(items)
+    steps = ctypes.c_int32(0)
+    idx = int(load_engine().linear_search_call_by_id(arr, len(items), int(target_id), ctypes.byref(steps)))
+    matched = dict(items[idx]) if 0 <= idx < len(items) else None
+    return idx, matched, int(steps.value)
+
+
+def binary_search_call(sorted_calls: Sequence[Mapping], target_id: int) -> tuple[int, dict | None, int]:
+    """ID'ye göre artan sıralı çağrı listesinde C Binary Search ile ID arar. (indeks, kayıt, adım_sayısı) döner."""
+    items = list(sorted_calls)
+    arr = calls_to_array(items)
+    steps = ctypes.c_int32(0)
+    idx = int(load_engine().binary_search_call_by_id(arr, len(items), int(target_id), ctypes.byref(steps)))
+    matched = dict(items[idx]) if 0 <= idx < len(items) else None
+    return idx, matched, int(steps.value)
+
+
+def compare_search_call(calls: Sequence[Mapping], target_id: int) -> dict:
+    """Aynı çağrı kümesinde C Linear Search ve C Binary Search adım/süre karşılaştırması yapar."""
+    items = list(calls)
+    n = len(items)
+    if n == 0:
+        return {
+            "found": False,
+            "call": None,
+            "n": 0,
+            "linear_steps": 0,
+            "binary_steps": 0,
+            "linear_ms": 0.0,
+            "binary_ms": 0.0,
+        }
+    engine = load_engine()
+    raw_arr = calls_to_array(items)
+    sorted_arr = calls_to_array(items)
+    engine.sort_calls_by_id(sorted_arr, n)
+
+    q_arr = (ctypes.c_int32 * 1)(int(target_id))
+    lin_steps = ctypes.c_int32(0)
+    bin_steps = ctypes.c_int32(0)
+
+    lin_idx = int(engine.linear_search_call_by_id(raw_arr, n, int(target_id), ctypes.byref(lin_steps)))
+    bin_idx = int(engine.binary_search_call_by_id(sorted_arr, n, int(target_id), ctypes.byref(bin_steps)))
+
+    lin_ms = float(engine.bench_search(LINEAR_SEARCH, raw_arr, n, q_arr, 1, 25, None))
+    bin_ms = float(engine.bench_search(BINARY_SEARCH, sorted_arr, n, q_arr, 1, 25, None))
+
+    matched = None
+    if 0 <= lin_idx < n:
+        matched = dict(items[lin_idx])
+    elif 0 <= bin_idx < n:
+        matched = array_to_calls(sorted_arr)[bin_idx]
+
+    return {
+        "found": matched is not None,
+        "call": matched,
+        "n": n,
+        "linear_steps": int(lin_steps.value),
+        "binary_steps": int(bin_steps.value),
+        "linear_ms": max(0.0, lin_ms),
+        "binary_ms": max(0.0, bin_ms),
+    }
+
+
+def bench_search(
+    algo: int,
+    calls: Sequence[Mapping],
+    query_ids: Sequence[int],
+    repeats: int = 1,
+) -> tuple[float, int]:
+    """C çekirdeğinde toplu arama süresini (ms) ve tek tur toplam karşılaştırma adımını döndürür."""
+    if algo not in (LINEAR_SEARCH, BINARY_SEARCH, SORT_AND_BINARY_SEARCH):
+        raise ValueError("algo 0 (Linear), 1 (Binary) veya 2 (Sort+Binary) olmalı.")
+    if repeats <= 0:
+        raise ValueError("repeats pozitif olmalı.")
+    items = list(calls)
+    queries = [int(q) for q in query_ids]
+    n = len(items)
+    qn = len(queries)
+    call_arr = calls_to_array(items)
+    if algo == BINARY_SEARCH and n > 1:
+        load_engine().sort_calls_by_id(call_arr, n)
+    q_arr = (ctypes.c_int32 * max(1, qn))(*queries) if qn > 0 else (ctypes.c_int32 * 1)(0)
+    total_steps = ctypes.c_uint64(0)
+    avg_ms = float(
+        load_engine().bench_search(
+            int(algo),
+            call_arr,
+            n,
+            q_arr,
+            qn,
+            int(repeats),
+            ctypes.byref(total_steps),
+        )
+    )
+    if avg_ms < 0:
+        raise ValueError("Arama benchmark başarısız: geçersiz parametre veya bellek hatası.")
+    return avg_ms, int(total_steps.value)

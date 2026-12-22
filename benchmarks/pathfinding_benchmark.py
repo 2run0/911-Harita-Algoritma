@@ -8,6 +8,7 @@ sayısı, tarama azaltım (%) ve optimal yol maliyeti eşitliğini ölçer.
 from __future__ import annotations
 
 import csv
+import gzip
 import json
 import math
 import random
@@ -22,6 +23,7 @@ import matplotlib.pyplot as plt
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "benchmarks" / "results"
 MAP_PATH = ROOT / "data" / "ankara_yenimahalle.json"
+MERKEZ_MAP_PATH = ROOT / "data" / "ankara_merkez.json.gz"
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
@@ -236,6 +238,18 @@ def main() -> int:
         f"[path] {real_row['graf']:18s} -> D:{float(real_row['dijkstra_ms']):.4f}ms ({real_row['dijkstra_taranan']}) "
         f"vs A*:{float(real_row['astar_ms']):.4f}ms ({real_row['astar_taranan']}) | -{real_row['tarama_azaltim_yuzde']}%"
     )
+
+    # 1b. Gerçek Merkez Ankara haritası (42.325 düğüm: Gazi Üni. Hastanesi 4056 -> Altınpark İtfaiyesi 25233)
+    if MERKEZ_MAP_PATH.exists():
+        with gzip.open(MERKEZ_MAP_PATH, "rt", encoding="utf-8") as f:
+            merkez_data = json.load(f)
+        merkez_graph = CSRGraph(merkez_data["nodes"], merkez_data["edges"], weight_mode="distance_m", undirected=True)
+        merkez_row = evaluate_case("Merkez Ankara (42.325)", merkez_graph, 4056, 25233, reps=10)
+        rows.append(merkez_row)
+        print(
+            f"[path] {merkez_row['graf']:22s} -> D:{float(merkez_row['dijkstra_ms']):.4f}ms ({merkez_row['dijkstra_taranan']}) "
+            f"vs A*:{float(merkez_row['astar_ms']):.4f}ms ({merkez_row['astar_taranan']}) | -{merkez_row['tarama_azaltim_yuzde']}% | eq={merkez_row['maliyet_esit']}"
+        )
 
     # 2. Sentetik 100 – 50.000 düğüm yol grafları
     for n in SENTETIK_BOYUTLAR:

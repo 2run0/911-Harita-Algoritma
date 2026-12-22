@@ -33,14 +33,15 @@ class MapWidget(QWidget):
     MIN_ZOOM = 1.0      # Haritanın ekrandan küçülüp dış boşluk göstermesini engeller
     MAX_ZOOM = 22.0
 
-    def __init__(self, json_path: str):
+    def __init__(self, json_path: str, map_data: dict | None = None):
         super().__init__()
-        self.setMinimumSize(960, 600)
+        self.setMinimumSize(640, 520)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setMouseTracking(True)
 
         self.json_path = json_path
-        data = load_map_json(json_path)
+        self.map_theme = "dark"
+        data = map_data if map_data is not None else load_map_json(json_path)
 
         self.meta = data.get("meta", {})
         self.nodes = data["nodes"]
@@ -331,10 +332,95 @@ class MapWidget(QWidget):
         self._cache_dirty = True
         super().resizeEvent(event)
 
+    MAP_PALETTES = {
+        "dark": {
+            "bg": "#0d1117",
+            "campus_fill": "#151c28",
+            "campus_border": "#243044",
+            "park_fill": "#0e241d",
+            "park_border": "#173d31",
+            "water_fill": "#0d283d",
+            "water_border": "#1a4f78",
+            "res_rgb": (46, 61, 84),
+            "tertiary": "#364a66",
+            "secondary": "#4e6b94",
+            "primary_casing": "#070a0f",
+            "primary_core": "#7399cc",
+            "trunk_casing": "#05070b",
+            "trunk_core": "#a6cbfa",
+            "label_halo": (5, 8, 15, 238),
+            "park_text": "#34d399",
+            "campus_text": "#93c5fd",
+            "street_trunk": "#f1f5f9",
+            "street_major": "#cbd5e1",
+            "street_minor": "#94a3b8",
+        },
+        "light": {
+            "bg": "#F3F1F7",
+            "campus_fill": "#E8E2F2",
+            "campus_border": "#D1C6E3",
+            "park_fill": "#DCF0E4",
+            "park_border": "#B7DEC7",
+            "water_fill": "#D2E9FA",
+            "water_border": "#96C5EC",
+            "res_rgb": (175, 167, 191),
+            "tertiary": "#BFB6D0",
+            "secondary": "#A194B8",
+            "primary_casing": "#8E7FAD",
+            "primary_core": "#FAF8FD",
+            "trunk_casing": "#76649B",
+            "trunk_core": "#EDE7F8",
+            "label_halo": (255, 255, 255, 238),
+            "park_text": "#166534",
+            "campus_text": "#553C9A",
+            "street_trunk": "#2D1F3D",
+            "street_major": "#463659",
+            "street_minor": "#695A7B",
+        },
+    }
+
+    def zoom_by(self, factor: float, anchor: QPointF | None = None):
+        center = anchor if anchor is not None else QPointF(self.width() * 0.5, self.height() * 0.5)
+        before = self.screen_to_world(center)
+        new_zoom = max(self.MIN_ZOOM, min(self.zoom * factor, self.MAX_ZOOM))
+        if abs(new_zoom - self.zoom) < 1e-6:
+            return
+        self.zoom = new_zoom
+        avail_w, avail_h, base_scale = self._compute_base_scale()
+        eff_scale = base_scale * self.zoom
+        base_ox = (avail_w - self.world_w * base_scale) / 2.0
+        base_oy = (avail_h - self.world_h * base_scale) / 2.0
+        desired_ox = center.x() - before.x() * eff_scale
+        desired_oy = center.y() - before.y() * eff_scale
+        self.pan_offset = QPointF(desired_ox - base_ox, desired_oy - base_oy)
+        self._clamp_camera()
+        self.update()
+        self._schedule_cache_refresh(80)
+
+    def reset_camera(self):
+        self.zoom = 1.0
+        self.pan_offset = QPointF(0.0, 0.0)
+        self._clamp_camera()
+        self._refresh_vector_cache()
+
+    def focus_world_point(self, wp: QPointF, min_zoom: float = 2.4):
+        target_zoom = max(self.zoom, min(self.MAX_ZOOM, min_zoom))
+        self.zoom = target_zoom
+        avail_w, avail_h, base_scale = self._compute_base_scale()
+        eff_scale = base_scale * self.zoom
+        base_ox = (avail_w - self.world_w * base_scale) / 2.0
+        base_oy = (avail_h - self.world_h * base_scale) / 2.0
+        desired_ox = avail_w * 0.5 - wp.x() * eff_scale
+        desired_oy = avail_h * 0.5 - wp.y() * eff_scale
+        self.pan_offset = QPointF(desired_ox - base_ox, desired_oy - base_oy)
+        self._clamp_camera()
+        self._refresh_vector_cache()
+
     def _render_base_map_to_cache(self):
+        pal = self.MAP_PALETTES.get(self.map_theme, self.MAP_PALETTES["dark"])
         m = self.CACHE_MARGIN
-        cw = self.width() + 2 * m
-        ch = self.height() + 2 * m
+        cw = max(1, self.width() + 2 * m)
+        ch = max(1, self.height() + 2 * m)
         dpr = self.devicePixelRatioF()
         pw = max(1, int(cw * dpr))
         ph = max(1, int(ch * dpr))
@@ -345,8 +431,7 @@ class MapWidget(QWidget):
         painter = QPainter(pm)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
 
-        # Tek tip koyu antrasit harita zemini (dış/iç renk ayrımı yok)
-        painter.fillRect(0, 0, cw, ch, QColor("#0d1117"))
+        painter.fillRect(0, 0, cw, ch, QColor(pal["bg"]))
 
         eff_scale, ox, oy = self._base_transform_params()
         tx1, tx2, ty1, ty2, view_world_rect = self._visible_tile_range(margin_px=m)
@@ -356,9 +441,9 @@ class MapWidget(QWidget):
         painter.scale(eff_scale, eff_scale)
 
         poly_styles = [
-            ("campus", QColor("#151c28"), QColor("#243044"), 0.8),
-            ("park", QColor("#0e241d"), QColor("#173d31"), 0.8),
-            ("water", QColor("#0d283d"), QColor("#1a4f78"), 1.0),
+            ("campus", QColor(pal["campus_fill"]), QColor(pal["campus_border"]), 0.8),
+            ("park", QColor(pal["park_fill"]), QColor(pal["park_border"]), 0.8),
+            ("water", QColor(pal["water_fill"]), QColor(pal["water_border"]), 1.0),
         ]
         for kind, fill_col, border_col, width_px in poly_styles:
             layers = self.poly_layers[kind]
@@ -376,7 +461,8 @@ class MapWidget(QWidget):
 
         if self.zoom >= 1.35 or self.force_all_streets:
             alpha = 205 if self.zoom >= 1.9 or self.force_all_streets else int(105 + (self.zoom - 1.35) * 180)
-            res_pen = QPen(QColor(42, 56, 78, min(alpha, 220)), max(0.8, 0.85 * z_factor))
+            rr, rg, rb = pal["res_rgb"]
+            res_pen = QPen(QColor(rr, rg, rb, min(alpha, 220)), max(0.8, 0.85 * z_factor))
             res_pen.setCosmetic(True)
             res_pen.setCapStyle(Qt.PenCapStyle.FlatCap)
             painter.setPen(res_pen)
@@ -386,7 +472,7 @@ class MapWidget(QWidget):
                     if t_lines:
                         painter.drawLines(t_lines)
 
-        tert_pen = QPen(QColor("#364a66"), 1.25 * z_factor)
+        tert_pen = QPen(QColor(pal["tertiary"]), 1.25 * z_factor)
         tert_pen.setCosmetic(True)
         tert_pen.setCapStyle(Qt.PenCapStyle.FlatCap)
         painter.setPen(tert_pen)
@@ -397,15 +483,15 @@ class MapWidget(QWidget):
                     painter.drawLines(t_lines)
 
         if self.global_roads["secondary"]:
-            sec_pen = QPen(QColor("#4e6b94"), 1.85 * z_factor)
+            sec_pen = QPen(QColor(pal["secondary"]), 1.85 * z_factor)
             sec_pen.setCosmetic(True)
             sec_pen.setCapStyle(Qt.PenCapStyle.FlatCap)
             painter.setPen(sec_pen)
             painter.drawLines(self.global_roads["secondary"])
 
         major_styles = [
-            ("primary", "#070a0f", 4.2, "#7399cc", 2.5),
-            ("trunk", "#05070b", 5.5, "#a6cbfa", 3.3),
+            ("primary", pal["primary_casing"], 4.2, pal["primary_core"], 2.5),
+            ("trunk", pal["trunk_casing"], 5.5, pal["trunk_core"], 3.3),
         ]
         for tier, casing_hex, casing_w, core_hex, core_w in major_styles:
             lines = self.global_roads[tier]
@@ -428,6 +514,7 @@ class MapWidget(QWidget):
         placed_centers = []
         min_dist_sq = 110.0 ** 2
         label_count = 0
+        halo_col = QColor(*pal["label_halo"])
 
         if self.zoom >= 1.0:
             l_font = QFont("Segoe UI", 8, QFont.Weight.DemiBold)
@@ -444,9 +531,10 @@ class MapWidget(QWidget):
                     continue
                 placed_centers.append((sp.x(), sp.y()))
                 tw = fm_l.horizontalAdvance(lname)
-                painter.setPen(QColor(7, 11, 18, 220))
-                painter.drawText(QPointF(sp.x() - tw / 2 + 1, sp.y() + 1), lname)
-                painter.setPen(QColor("#34d399") if lkind == "park" else QColor("#93c5fd"))
+                painter.setPen(halo_col)
+                for dx, dy in ((-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)):
+                    painter.drawText(QPointF(sp.x() - tw / 2 + dx, sp.y() + dy), lname)
+                painter.setPen(QColor(pal["park_text"]) if lkind == "park" else QColor(pal["campus_text"]))
                 painter.drawText(QPointF(sp.x() - tw / 2, sp.y()), lname)
 
         font_major = QFont("Segoe UI", 9, QFont.Weight.Bold)
@@ -486,9 +574,10 @@ class MapWidget(QWidget):
             painter.save()
             painter.translate(mx, my)
             painter.rotate(angle)
-            painter.setPen(QColor(5, 8, 15, 240))
-            painter.drawText(QPointF(-tw / 2 + 1.2, -2.8), name)
-            col = "#f1f5f9" if rank == 4 else ("#cbd5e1" if rank >= 2 else "#94a3b8")
+            painter.setPen(halo_col)
+            for dx, dy in ((-1.1, -4.0), (1.1, -4.0), (0.0, -5.1), (0.0, -2.9)):
+                painter.drawText(QPointF(-tw / 2 + dx, dy), name)
+            col = pal["street_trunk"] if rank == 4 else (pal["street_major"] if rank >= 2 else pal["street_minor"])
             painter.setPen(QColor(col))
             painter.drawText(QPointF(-tw / 2, -4.0), name)
             painter.restore()
