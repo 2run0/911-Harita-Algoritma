@@ -44,7 +44,7 @@ class PanelTest(unittest.TestCase):
         p.bench_suite_combo.setCurrentIndex(p.bench_suite_combo.findData("dispatch"))
         self.assertFalse(p.dispatch_data.isHidden())
         self.assertTrue(p.distribution_combo.isHidden())
-        for key, last, highest in [("trap", "0.74", "10.74"), ("random", "0.02", "3.42")]:
+        for key, last, highest in [("trap", "0,74", "10,74"), ("random", "0,02", "3,42")]:
             data = BenchmarkWorker("dispatch", {}, distribution=key)._run_dispatch_suite()
             self.assertIn(f"1.000 çağrıda fark %{last}", data["summary"])
             self.assertIn(f"En yüksek fark %{highest} (20 çağrı)", data["summary"])
@@ -206,12 +206,13 @@ class PanelTest(unittest.TestCase):
                     table = tabs.widget(i).findChild(QTableWidget)
                     snapshots.append((tabs.tabText(i), table.rowCount()))
                 snapshots.append(any("Canlı uygulama" in label.text()
-                                     for label in tabs.widget(3).findChildren(QLabel)))
+                                     for i in range(tabs.count()) if tabs.tabText(i) == "Bellek"
+                                     for label in tabs.widget(i).findChildren(QLabel)))
             dialog.accept()
 
         QTimer.singleShot(100, inspect)
         self.panel.study_button.click()
-        self.assertEqual(snapshots, [("Kriz", 18), ("Bekleme", 6), ("Küçük atamalar", 21), ("Bellek", 90), True])
+        self.assertEqual(snapshots, [("Kriz", 18), ("Bekleme", 6), ("Küçük atamalar", 21), ("Graf", 5), ("Bellek", 90), True])
 
     def test_search_filters_and_history(self):
         p = self.panel
@@ -295,3 +296,118 @@ class PanelTest(unittest.TestCase):
         m.focus_node(3009)
         self.assertFalse(m.grab().isNull())
         m.act_graph.setChecked(False)
+
+    def test_speed_without_load_badge(self):
+        p = self.panel
+        self.assertFalse(hasattr(p, "status_badge"))
+        for i, ms in enumerate((2000, 1200, 450)):
+            p.speed_combo.setCurrentIndex(i)
+            self.assertTrue(p.speed_combo.currentText().startswith("Hız: "))
+            self.assertEqual(p._tick_interval_ms, ms)
+            self.assertIn("simülasyon dakikası", p.speed_combo.toolTip())
+        p.speed_combo.setCurrentIndex(1)
+
+    def test_batch_opens_pending_then_follows_assignment(self):
+        p = self.panel
+        p.random_calls_button.click()
+        self.assertEqual(p.call_stack.currentWidget(), p.pending_table)
+        self.assertEqual(p.pending_table.rowCount(), 3)
+        p._execute_tick()
+        self.assertEqual(p.call_stack.currentWidget(), p.active_table)
+
+    def test_scenario_preserves_traffic_and_replay(self):
+        p = self.panel
+        p.map_widget.act_dynamic.trigger()
+        p.scenario_combo.setCurrentIndex(p.scenario_combo.findData("deprem_merkez"))
+        self.assertTrue(p.engine.dynamic_traffic)
+        self.assertGreater(int(p.card_critical.value_label.text()), 0)
+        roads = dict(p.engine.road_modifiers)
+        p.replay_run()
+        self.assertTrue(p.engine.dynamic_traffic)
+        self.assertEqual(p.engine.road_modifiers, roads)
+        p.scenario_combo.setCurrentIndex(p.scenario_combo.findData("normal"))
+        self.assertTrue(p.map_widget.act_dynamic.isChecked())
+        self.assertEqual(p.engine.csr_graph.traffic_factor, 1.2)
+        p.reset_simulation()
+        self.assertFalse(p.engine.dynamic_traffic)
+
+    def test_layer_measurements(self):
+        p = self.panel
+        m = p.map_widget
+        try:
+            p.add_random_batch()
+            m.act_coverage.setChecked(True)
+            m.act_recommend.setChecked(True)
+            p._sync_ui()
+            self.assertTrue(m.layer_pool.waitForDone(15000))
+            self.app.processEvents()
+            for name in ("coverage", "station"):
+                row = m.planning_metrics[name]
+                self.assertEqual(row["runs"], 3)
+                self.assertGreater(row["ms"], 0)
+        finally:
+            m.act_coverage.setChecked(False)
+            m.act_recommend.setChecked(False)
+        p.reset_simulation()
+        self.assertFalse(m.planning_metrics)
+
+    def test_shared_call_starts_once_when_everyone_arrives(self):
+        p = self.panel
+        for _ in range(3):
+            p.add_random_batch()
+        for _ in range(20):
+            p._execute_tick()
+        logs = [p.event_log.item(i).text() for i in range(p.event_log.count())]
+        waiting = [line for line in logs if "Diğer ekipler bekleniyor" in line]
+        self.assertTrue(waiting)
+        for line in waiting:
+            cid = line.split("Çağrı #")[1].split()[0]
+            starts = [s for s in logs if f"Çağrı #{cid} ·" in s and "Müdahale başladı" in s]
+            self.assertEqual(len(starts), 1)
+            self.assertGreater(int(starts[0].split("]")[0][4:]), int(line.split("]")[0][4:]))
+
+    def test_header_fits_double_digit_counters(self):
+        p = self.panel
+        old_size = p.size()
+        p.load_disaster_scenario("deprem_merkez")
+        try:
+            for width in (1240, 1512):
+                p.resize(width, 750)
+                p.grab()
+                for pill in (p.card_clock, p.card_pending, p.card_critical,
+                             p.card_active, p.card_done, p.card_teams):
+                    for label in (pill.title_label, pill.value_label):
+                        self.assertGreaterEqual(label.width(), label.sizeHint().width())
+        finally:
+            p.resize(old_size)
+
+    def test_failed_comparison_clears_previous_result(self):
+        p = self.panel
+        p._switch_analysis_mode(0)
+        p._last_ab_report = {"mode": "Atama"}
+        p.ab_table.setRowCount(1)
+        p.ab_table.show()
+        p.ab_canvas.show()
+        p.expand_plot.show()
+        p.export_plot.show()
+        p._on_ab_failed("test")
+        self.assertFalse(p.ab_figure.axes)
+        self.assertEqual(p.ab_table.rowCount(), 0)
+        self.assertIsNone(p._last_ab_report)
+        for widget in (p.ab_canvas, p.ab_table, p.expand_plot, p.export_plot):
+            self.assertTrue(widget.isHidden())
+        self.assertIn("test", p.ab_feedback.text())
+
+    def test_blocked_calls_visible_in_queue_and_results(self):
+        p = self.panel
+        p.load_disaster_scenario("zincirleme_kaza")
+        p.engine.run(60)
+        p._sync_ui()
+        self.assertFalse(p.pending_table.isColumnHidden(6))
+        labels = {p.pending_table.item(i, 6).text() for i in range(p.pending_table.rowCount())}
+        self.assertIn("Gidiş yok", labels)
+        self.assertIn("Dönüş yok", labels)
+        self.assertIn("Gidiş yolu yok", p.blocked_info.text())
+        self.assertIn("Dönüş yolu yok", p.blocked_info.text())
+        p.clear_all_road_modifiers()
+        self.assertTrue(p.pending_table.isColumnHidden(6))

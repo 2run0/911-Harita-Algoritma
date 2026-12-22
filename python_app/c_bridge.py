@@ -403,6 +403,8 @@ class CSRGraph:
                 scale = min(scale, weights[idx] / meters)
         self._base_scale = self.heuristic_scale = scale * (1 - 1e-8)
         self._base_weights = list(weights)
+        self.traffic_factor = 1.0
+        self._peak_edges = {}
         self._edge_index = edge_index
         self._edge_names = [names[u][v] for u, v in edge_index]
         self._incoming = None
@@ -442,6 +444,30 @@ class CSRGraph:
         end = self.row_ptr[u + 1]
         return self.col_idx[start:end]
 
+    def configure_traffic(self, edges):
+        main = {"primary", "secondary", "trunk", "motorway", "tertiary"}
+        self._peak_edges = {}
+        for edge in edges:
+            if str(edge.get("highway", "")).split("_")[0] not in main:
+                continue
+            u, v = int(edge["u"]), int(edge["v"])
+            for pair in ((u, v), (v, u)):
+                if pair in self._edge_index:
+                    self._peak_edges[pair] = self._edge_index[pair]
+
+    def set_peak_factor(self, factor):
+        if factor == self.traffic_factor:
+            return ()
+        self.traffic_factor = factor
+        for pair, idx in self._peak_edges.items():
+            manual = self._modified_edges.get(pair, 1.0)
+            if manual > 0:
+                self.weights[idx] = self._base_weights[idx] * factor * manual
+        return self._peak_edges.keys()
+
+    def _current_base(self, pair, idx):
+        return self._base_weights[idx] * (self.traffic_factor if pair in self._peak_edges else 1.0)
+
     def set_edge_multiplier(
         self, u: int, v: int, multiplier: float, bidirectional: bool = True
     ) -> list[tuple[int, int]]:
@@ -463,10 +489,10 @@ class CSRGraph:
                 self.weights[idx] = CLOSED_EDGE_WEIGHT
                 self._modified_edges[(a, b)] = 0.0
             elif abs(mult - 1.0) <= 1e-9:
-                self.weights[idx] = self._base_weights[idx]
+                self.weights[idx] = self._current_base((a, b), idx)
                 self._modified_edges.pop((a, b), None)
             else:
-                self.weights[idx] = self._base_weights[idx] * mult
+                self.weights[idx] = self._current_base((a, b), idx) * mult
                 self._modified_edges[(a, b)] = mult
             if 0 < mult < 1:
                 self.heuristic_scale = min(self.heuristic_scale, self._base_scale * mult)
@@ -479,7 +505,7 @@ class CSRGraph:
         for (a, b) in list(self._modified_edges):
             idx = self._edge_index.get((a, b))
             if idx is not None:
-                self.weights[idx] = self._base_weights[idx]
+                self.weights[idx] = self._current_base((a, b), idx)
         self._modified_edges.clear()
         self.heuristic_scale = self._base_scale
         return count

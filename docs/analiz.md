@@ -45,14 +45,14 @@ Aşağıdaki tablo aynı makinedeki kayıtlı koşuda 10.000 girdiden 50.000 gir
 
 | İşlem | 10.000 (ms) | 50.000 (ms) | Süre oranı |
 |---|---:|---:|---:|
-| Merge Sort | 0,733 | 5,354 | 7,30 kat |
-| Heap Sort | 0,756 | 10,365 | 13,70 kat |
-| Doğrusal arama | 0,755 | 4,708 | 6,24 kat |
-| Hazır dizide ikili arama | 0,0125 | 0,0245 | 1,96 kat |
-| Dijkstra | 0,510 | 3,706 | 7,27 kat |
-| A* | 0,161 | 1,145 | 7,13 kat |
+| Merge Sort | 0,711 | 4,710 | 6,62 kat |
+| Heap Sort | 0,667 | 5,049 | 7,57 kat |
+| Doğrusal arama | 0,580 | 4,612 | 7,96 kat |
+| Hazır dizide ikili arama | 0,0104 | 0,0206 | 1,99 kat |
+| Dijkstra | 0,478 | 2,919 | 6,10 kat |
+| A* | 0,140 | 0,921 | 6,56 kat |
 
-- Sıralamada n log₂ n ifadesi yaklaşık 5,87 kat artar. Ölçümde 50.000 kayıtta Merge için 5,354 ± 0,247 ms, Heap için 10,365 ± 2,965 ms elde edildi. Üç paket ve tek makineyle bu farkın her girdide korunacağı söylenemez. Bellek erişim düzeni ve sistem yükü süreyi etkileyebilir. Önbellek isabetleri ölçülmediği için farkı tek bir nedene bağlamak mümkün değildir. Merge tamponu 312,5 KiB'den 1.562,5 KiB'ye çıkar. Heap çekirdeğinin ek alanı sabit kalır.
+- Sıralamada n log₂ n ifadesi yaklaşık 5,87 kat artar. Ölçümde 50.000 kayıtta Merge için 4,710 ± 0,242 ms, Heap için 5,049 ± 0,091 ms elde edildi. Üç paket ve tek makineyle bu farkın her girdide korunacağı söylenemez. Bellek erişim düzeni ve sistem yükü süreyi etkileyebilir. Önbellek isabetleri ölçülmediği için farkı tek bir nedene bağlamak mümkün değildir. Merge tamponu 312,5 KiB'den 1.562,5 KiB'ye çıkar. Heap çekirdeğinin ek alanı sabit kalır.
 - Doğrusal aramanın sorgu başına ortalama adım sayısı 5.635'ten 27.689'a, ikili aramanınki 12,37'den 14,70'e çıkar. Sıralı dizi yeniden kullanıldıkça hazırlık maliyeti daha çok sorguya yayılır.
 - Izgarada bağlantı sayısı 39.600'den 199.104'e, çalışma dizilerinin alanı yaklaşık 322 KiB'den 1.611 KiB'ye çıkar. A* 50.000 düğümde 5.345, Dijkstra 30.936 düğüm taramıştır. Her boyutta başlangıç ve hedef değiştiği için zaman oranı yalnızca graf büyümesini ölçmez.
 - Rastgele atama deneyinde n 500'den 1.000'e, W 1.093'ten 2.205'e yükselir. DP'nin ek alanı 542,73 KiB'den 2.171,53 KiB'ye çıkar. İki boyutun birlikte büyümesi yaklaşık dört kat alan gerektirir. Greedy'nin ek alanı yaklaşık iki katına çıkar. Kesin yöntemde sekiz çağrı için en fazla 256 alt küme vardır. Her ek çağrı olası alt küme sayısını ikiye katlar.
@@ -60,9 +60,9 @@ Aşağıdaki tablo aynı makinedeki kayıtlı koşuda 10.000 girdiden 50.000 gir
 
 ## Bulgular
 
-- 50.000 rastgele çağrıda Merge 5,354 ms, Heap 10,365 ms sürdü. İkisi de doğru sıraladı. Merge eşit puanların sırasını korudu. Heap için 20.060 komşu sıra ihlali görüldü. Kararsızlık sıralama hatası değildir.
-- 50.000 eşit puanlı çağrıda Heap 0,489 ms, Merge 2,335 ms sürdü. Heap 49.998 sıra ihlali üretti. Eşit puanlarda geliş sırası korunacaksa Merge tercih edilir.
-- 50.000 kayıtta 250 sorgu doğrusal aramada 4,708 ms, hazır sıralı dizide 0,025 ms, sıralama dahil 5,723 ms sürdü. İlk pakette doğrusal arama daha hızlıydı. Sıralı veri yeniden kullanıldığında hazırlık maliyeti tekrarlanmaz.
+- 50.000 rastgele çağrıda Merge 4,710 ms, Heap 5,049 ms sürdü. İkisi de doğru sıraladı. Merge eşit puanların sırasını korudu. Heap için 20.060 komşu sıra ihlali görüldü. Kararsızlık sıralama hatası değildir.
+- 50.000 eşit puanlı çağrıda Heap 0,373 ms, Merge 1,960 ms sürdü. Heap 49.998 sıra ihlali üretti. Eşit puanlarda geliş sırası korunacaksa Merge tercih edilir.
+- 50.000 kayıtta 250 sorgu doğrusal aramada 4,612 ms, hazır sıralı dizide 0,021 ms, sıralama dahil 4,854 ms sürdü. İlk pakette doğrusal arama daha hızlıydı. Sıralı veri yeniden kullanıldığında hazırlık maliyeti tekrarlanmaz.
 - Ankara Merkez'deki 11 çiftte maliyetler eşitti. Sabit rotada iki yöntem de 8.176,69 m buldu. A* 6.693, Dijkstra 27.198 kavşak taradı. %75,39 azalma bu rotaya aittir.
 - 1.000 rastgele çağrıda Greedy 147.378, DP 147.409 puan aldı. Fark %0,021 iken 20 çağrılık zor örnekte %10,735 oldu. Greedy'nin kaybı girdi dağılımına bağlıdır.
 
@@ -108,9 +108,9 @@ Tek adımda yüksek puanlı çağrıları seçmek bütün senaryoda en fazla gö
 
 | Yöntem | Optimuma ulaşan örnek | 8 çağrıda ortalama puan | 8 çağrıda süre (ms) |
 |---|---:|---:|---:|
-| Greedy | 199/210 | 1146,03 | 0,092 |
-| Knapsack | 201/210 | 1172,77 | 0,089 |
-| Kesin | 210/210 | 1212,90 | 0,838 |
+| Greedy | 199/210 | 1146,03 | 0,070 |
+| Knapsack | 201/210 | 1172,77 | 0,064 |
+| Kesin | 210/210 | 1212,90 | 0,630 |
 
 Süre seçim, yardımcı sıralama ve ekip eşleştirme sürelerinin toplamıdır. Rota, puan hazırlığı ve doğrulama hariçtir. Kesin yöntem aynı alt küme denetimini referansla paylaşır. Bu satır seçilen optimumun ekiplere atanabildiğini kontrol eder. Bağımsız [doğruluk testi](../tests/test_experiments.py) aynı 210 girdide her çağrı için boş ekip kombinasyonlarını deneyerek her dolu ekip kümesinin en iyi puanını saklar. Bu denetim Hall koşulunu kullanmaz. Greedy ve Knapsack C köprüsünü, kesin seçim Python kodunu kullanır. Kapasiteye göre en yüksek puanı bulan Knapsack, ekiplerin erişebileceği bölgeler farklı olduğunda puan kaybedebilir.
 
@@ -119,6 +119,14 @@ Süre seçim, yardımcı sıralama ve ekip eşleştirme sürelerinin toplamıdı
 `psutil` işletim sisteminden sürecin fiziksel bellekte bulunan sayfalarının büyüklüğünü (RSS) okur. [Kriz kayıtları](../benchmarks/results/memory_results.csv) her A/B çiftinin öncesinde ve sonrasında alınan örnekleri içerir. Harita ve ortak graf belleğe yüklüdür. İşlem aynı süreçte devam ettiğinden bellek yöneticisinin tuttuğu alan da sayılır. İki örneğin farkı tek bir algoritmanın maliyetini veya anlık tepeyi vermez. 1 MiB = 1.048.576 bayttır.
 
 Arayüzdeki canlı değer ayrı bir sürece, açık komuta merkezine aittir. Windows'ta işletim sisteminin sunduğu en yüksek çalışma kümesi de gösterilir. Algoritma tamponlarının teorik boyutları ayrı tutulur.
+
+## Harita katmanları ve yardımcı veri yapıları
+
+[Planlama kodu](../python_app/planning.py) çok kaynaklı Dijkstra ile her hizmet için 15 dakikaya kadar erişimi hesaplar. Python standart kütüphanesindeki `heapq` öncelik kuyruğudur. `heappush` ve `heappop` en düşük maliyeti seçmeye yarar. Kaynakları başlatma, eski maliyetleri eleme, kenar gevşetme ve süre sınırı proje kodunda uygulanır. C rota deneyleri kendi ikili yığınını kullanır.
+
+`Counter` aynı kavşaktaki çağrıların sayısını ve ısı haritası hücrelerinin yoğunluğunu tek geçişte toplar. `sorted` kapsama dışındaki adayları önce azalan talebe, eşitlikte kavşak numarasına göre sıralar. Böylece aynı veride aynı adaylar denenir. En fazla 24 adayın her biri için beş dakikalık ek kapsam hesaplanır. Seçilen aday bu liste için en yüksek ek kapsama sahiptir. Tüm şehir için optimum garantisi yoktur.
+
+V kavşak, E yönlü yol, n çağrı ve m farklı aday için hizmet başına beklenen hazırlık süresi O(n + m log(m+1)), taramalar O((1 + min(m,24)) (V+E) log(V+1)) zaman alır. Adaylar sırayla değerlendirilir. Ek alan O(V+E+n) olur. Arka plan görevi değişebilir yol ağırlıklarını kopyalar. Bu kopya O(E) zaman ve alan gerektirir. Harita ölçümleri motor toplamından ayrı gösterilir.
 
 ## Doğruluk ve hazır araçlar
 

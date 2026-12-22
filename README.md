@@ -8,6 +8,14 @@ Ankara Merkez yol ağı üzerinde çalışan; performans kritik algoritmaların 
 - **Python katmanı (`python_app/`):** PyQt6 masaüstü arayüzü, harita ve simülasyon akışı; `ctypes` ile C motoru bağlantısı ve `matplotlib` benchmark grafikleri.
 - **Veri (`data/`):** Ankara Merkez yol ağı; 42.325 kavşak, 75.324 yol parçası ve park/alan geometrileri.
 
+### Arayüz dosyaları
+
+- [Komuta paneli](python_app/control_panel.py) çağrı listesini, simülasyon saatini ve kullanıcı işlemlerini yönetir. [Harita](python_app/operation_map.py) çizim ve kamera işlemlerini yürütür.
+- [Katman işçisi](python_app/layer_worker.py) yol ağırlıklarının kopyası üzerinden kapsama alanlarını, yoğunluğu ve istasyon önerilerini hesaplar. Yeni bir ayar seçilirse önceki hesap ekrana uygulanmaz.
+- [Analiz ekranı](python_app/analysis_panel.py), [ölçüm görevleri](python_app/analysis_workers.py) ve [grafikler](python_app/analysis_charts.py) ayrı dosyalardadır. Tema ayarları ve ortak bileşenler [ui_theme.py](python_app/ui_theme.py) ile [ui_widgets.py](python_app/ui_widgets.py) içindedir.
+
+Bekleyen çağrılarda yol engeli varsa **Rota** sütunu açılır. **Gidiş yok** mevcut ekiplerden olay yerine ulaşılamadığını, **Dönüş yok** gidiş mümkünken merkeze dönüş bulunamadığını, **Yetersiz** ise gereken sayıda ekip için uygun rota bulunamadığını gösterir. **Sonuç** sekmesinde nedenlere göre çağrı sayıları yer alır.
+
 ## 3 kişilik iş bölümü
 
 Her ekip üyesi kendi algoritma çiftinin **C implementasyonundan, Big-O analizinden, benchmark testlerinden ve rapor bölümünden** sorumludur.
@@ -64,6 +72,10 @@ Benchmark sonuçları `benchmarks/results/` dizininde tutulur; betiklerin tekrar
 
 ## Deney özeti
 
+**Analiz → Kriz karşılaştırması** grafiklerinde toplam öncelik puanı, atanan çağrıların öncelikleri toplamının 100 katıdır. İncelenen kavşak sayısında her rota aramasındaki ziyaretler sayılır. Grafiklerdeki yüzde farkı ilk yöntemden ikinciye değişimi gösterir. İlk değer sıfır ve ikinci değer farklıysa yüzde yerine çizgi görünür.
+
+**Performans → Analizi Çalıştır → Süre, bellek ve grafikler** ile her boyutu ayrı inceleyebilirsiniz. Süreler milisaniye cinsindendir. Bellek sütunları sıralamada Python tepe tahsisi ve C tamponu tahminini, rotada C çalışma belleğini, atamada teorik ek alanı, aramada ek dizileri gösterir. **Deney özeti → Graf** kayıtlı 100, 1.000, 5.000, 10.000 ve 50.000 düğümlü sentetik deneyleri içerir. Canlı rota deneyi yüklü haritada çalışır.
+
 **Analiz → Deney özeti** penceresi son toplu çalıştırmanın sonuçlarını açar. Kriz sekmesinde üç afet için 10 farklı tohumun ortalaması ve standart sapması yer alır. Bekleme sekmesi Heap ve Merge için kuyrukta geçirilen süreyi, 15 dakikaya ulaşan çağrıları ve eşit puanda geliş sırası ihlallerini karşılaştırır. Küçük atamalar sekmesinde Greedy, Knapsack ve kesin seçim aynı örneklerde karşılaştırılır. Bellek sekmesinin üst satırı açık uygulamanın RAM kullanımını saniyede bir yeniler. Alttaki tablo ayrı çalışan kriz deneyinin kayıtlı ölçümleridir. Canlı bellek ve toplu kriz deneyi için `psutil` gerekir.
 
 **Kriz karşılaştırması** düğmesi hızlı gösterim için tek tohum kullanır. Tüm kayıtları güncellemek için `python benchmarks/run_all.py` çalıştırılır.
@@ -75,6 +87,17 @@ Benchmark sonuçları `benchmarks/results/` dizininde tutulur; betiklerin tekrar
 - [Karmaşıklık, deney koşulları ve sonuçlar](docs/analiz.md)
 - [Ekip seçimi ve yol kısıtları](docs/dispatch_model.md)
 - [Ölçüm ortamı ve dosya özetleri](benchmarks/results/environment.json)
+
+## Haritayı ve operasyonu inceleme
+
+**Katmanlar** menüsünden hastane, itfaiye ve polis simgeleri ayrı ayrı gizlenebilir. Araç simgeleri, çağrılar ve yollar için görünürlük ayarları da buradadır. **Hizmet** menüsünde varsayılan seçim **Tümü** olur. Kapsama ve istasyon önerisi isteğe bağlı açılır. Birlikte görünümde yeşil sağlık, turuncu itfaiye, mavi polis içindir. Koyu işaretler 5, orta tonlar 10, açık tonlar 15 dakika içindeki erişimi gösterir. Tek hizmet seçildiğinde 5, 10 ve 15 dakika sırasıyla yeşil, mavi ve mor görünür. Katmanlar düğmesinin üzerine gelerek renkleri ve önerileri inceleyebilirsiniz.
+
+- **Çağrı yoğunluğu** bu turdaki tüm çağrıları, tamamlananlar dahil, yaklaşık 600 metrelik hücrelerde sayar. Renkler en yoğun hücreye göre ölçeklenir.
+- **Kapsama alanları** mevcut merkezlerden yönlü yollar üzerinden 5, 10 ve 15 dakika içinde ulaşılabilen kavşakları gösterir. Çok kaynaklı Dijkstra güncel trafik ve kapanmaları hesaba katar. Merkezde ekip hazır olduğu varsayılır.
+- **İstasyon önerisi** beş dakika dışındaki çağrı kavşaklarından, mevcut merkezleri hariç tutarak en çok talep gören en fazla 24 adayı değerlendirir. Tek yeni merkez için ek olarak kapsanan çağrı sayısını en çok artıran adayı yıldızla gösterir. Eşitlikte ek çağrıların toplam yol süresi, ardından kavşak numarası kullanılır. **Öneriye git** menüsünden seçilen hizmetin aday kavşağına gidilir. Öneri filoyu değiştirmez. Her iki analizde de bir Dijkstra taraması en kötü durumda O((V+E) log V) zaman ve O(V+E) ek alan kullanır. Öneri için hizmet başına en fazla 24 ek tarama yapılır.
+- **Dinamik trafik** açıldığında saat 07.30 başlangıcına göre 10 dakikalık dilimlerle ana yollar yavaşlar. Simüle edilen 08.00 ve 18.00 yoğunluklarında yol süresi 1,8 katına çıkar. Elle verilen çarpan ayrıca uygulanır, kapalı yollar kapalı kalır. Senaryo değiştiğinde bu ayar korunur. Tekrar oynatma trafik değişimlerini uygular. **Sıfırla** dinamik trafiği kapatır.
+
+**Sonuç → Algoritma ölçümleri** penceresindeki Harita satırları, çalıştırılan kapsama ve istasyon önerisi hesaplarının sayısını ve birikimli sürelerini gösterir. Harita çizimi bu sürelere dahil edilmez. Önbellekten kullanılan kapsama sonuçları yeni hesap sayılmaz. Planlama süreleri motor toplamından ayrı tutulur.
 
 ## Simülasyonu kullanma
 

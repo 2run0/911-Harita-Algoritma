@@ -1,7 +1,7 @@
 """112 Merkez Ankara Afet & Kriz Senaryoları ve A/B Algoritma Kıyaslama Motoru.
 
 Tekrarlanabilir (seed) coğrafi afet senaryoları üretir:
-  1. Merkez Deprem (6.2 Mw · Sıhhiye–Kızılay Hattı)
+  1. Merkez Deprem (6,2 Mw · Sıhhiye–Kızılay Hattı)
   2. Bulvar Zincirleme Kaza (Konya / Mevlana Bulvarı – Akköprü Aksı)
   3. Büyük Sanayi Yangını (İskitler – Siteler Bölgesi)
 """
@@ -25,7 +25,7 @@ AB_MODES = {
 SCENARIO_CATALOG: dict[str, dict] = {
     "deprem_merkez": {
         "key": "deprem_merkez",
-        "title": "Merkez Deprem (6.2 Mw)",
+        "title": "Merkez Deprem (6,2 Mw)",
         "subtitle": "Sıhhiye–Kızılay merkez üssü · 45 eşzamanlı çağrı · köprü/bulvar kapanmaları",
         "epicenter_lat": 39.9265,
         "epicenter_lon": 32.8545,

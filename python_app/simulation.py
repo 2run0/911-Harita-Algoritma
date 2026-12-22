@@ -230,6 +230,9 @@ class SimulationEngine:
         self._all_dist_cache: dict[int, list[float]] = {}
         self.road_modifiers: dict[tuple[int, int], float] = {}
         self.active_zones: list[dict] = []
+        self.dynamic_traffic = False
+        if self.csr_graph:
+            self.csr_graph.set_peak_factor(1.0)
 
         self.set_dispatch_algo(dispatch_algo if dispatch_algo is not None else algorithm)
         self.set_sort_algo(sort_algo if sort_algo is not None else sort_algorithm)
@@ -257,7 +260,7 @@ class SimulationEngine:
         self.completed: list[dict] = []               # tamamlanan atama kayıtları
         self.events: list[dict] = []                  # durum geçiş günlüğü
         self._components: list[int] | None = None
-        self._blocked_calls: set[int] = set()
+        self._blocked_calls: dict[int, str] = {}
         self.last_decision = None
         self._dispatch_reasons: dict[int, str] = {}
         self._scope = None
@@ -333,6 +336,29 @@ class SimulationEngine:
         self._invalidate_routes()
 
     # ------------------------------------------------------------------ dinamik trafik & canlı re-routing
+    @property
+    def clock_minute(self):
+        return (450 + self.now) % 1440  # Senaryo 07.30'da başlar.
+
+    @timed_input
+    def set_dynamic_traffic(self, enabled, phase=0.0):
+        if enabled and not self.dynamic_traffic and self.csr_graph:
+            self.csr_graph.configure_traffic(self.edges)
+        self.dynamic_traffic = enabled
+        self._refresh_traffic(phase)
+
+    def _refresh_traffic(self, phase=0.0):
+        if not self.csr_graph:
+            return
+        # Sentetik sabah ve akşam pikleri, 10 dakikalık sabit dilimler.
+        clock = self.clock_minute // 10 * 10
+        delta = min(abs(clock - 480), abs(clock - 1080))
+        factor = 1 + max(0, 4 - delta // 10) / 5 if self.dynamic_traffic else 1.0
+        changed = self.csr_graph.set_peak_factor(factor)
+        if changed:
+            self._invalidate_routes()
+            self.reroute_affected_vehicles(changed, phase)
+
     def _invalidate_routes(self):
         self._route_cache.clear()
         self._all_dist_cache.clear()
@@ -699,6 +725,8 @@ class SimulationEngine:
             first_event = len(self.events)
             self.now += 1
             self._advance_vehicles()
+            if self.dynamic_traffic:
+                self._refresh_traffic()
             self._prioritize()
             self._dispatch()
             return self.events[first_event:]
@@ -904,8 +932,8 @@ class SimulationEngine:
                             times[src] = -1
                 reachable = [t for t in times.values() if t > 0]
                 if not reachable:
-                    self._blocked_calls.add(cid)
-                    self._dispatch_reasons[cid] = "Dönüş yolu yok." if outbound else "Açık yol yok."
+                    self._blocked_calls[cid] = "return" if outbound else "outbound"
+                    self._dispatch_reasons[cid] = "Dönüş yolu yok." if outbound else "Gidiş yolu yok."
                     continue
                 limit = self.budget_per_vehicle
                 if c["oncelik"] == 5 or self.now - c["gelis_tick"] >= SLA_THRESHOLD_MIN:
@@ -921,12 +949,12 @@ class SimulationEngine:
                 candidates[cid] = options[cid]
                 if len(options[cid]) < demand:
                     if sum(times[v.mevcut_node_id] > 0 for v in fleet) < demand:
-                        self._blocked_calls.add(cid)
+                        self._blocked_calls[cid] = "partial"
                         self._dispatch_reasons[cid] = f"{demand} ekip için yeterli açık rota yok."
                     else:
                         self._dispatch_reasons[cid] = f"Süre sınırında {demand} ekip yok."
                     if len(fleet) < demand:
-                        self._blocked_calls.discard(cid)
+                        self._blocked_calls.pop(cid, None)
                         self._dispatch_reasons[cid] = f"{demand} ekip gerekli, {len(fleet)} müsait."
                     del options[cid]
                     continue
@@ -1109,7 +1137,8 @@ class SimulationEngine:
                 for v in self.vehicles
             ],
             "bekleyen_ihbarlar": [
-                {**c, "atama_aciklamasi": self._dispatch_reasons.get(
+                {**c, "rota_engeli": self._blocked_calls.get(c["id"]),
+                 "atama_aciklamasi": self._dispatch_reasons.get(
                     int(c["id"]), "İlk atama turu bekleniyor."
                 )}
                 for c in self.pending
