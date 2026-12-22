@@ -1,17 +1,28 @@
-
+# Yerel geliştirme ortamı
 .idea/
-data/cache/
-data/.tile_cache/
-c_core/*.dll
-c_core/*.o
-*.dll.bak*
+.kilo/
+.venv/
+venv/
+.env
 __pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# C derleme çıktıları
 *.dll
+*.dll.bak*
 *.so
 *.dylib
 *.o
-*.dll.bak*
-__pycache__/
-benchmarks/out/
-.idea/
-.kilo/
+
+# Harita önbellekleri ve geçici deney çıktıları
+/data/cache/
+/data/.tile_cache/
+/benchmarks/out/
+
+# İşletim sistemi dosyaları
+.DS_Store
+Thumbs.db

@@ -2,11 +2,24 @@
 
 Ankara Merkez yol ağı üzerinde çalışan; performans kritik algoritmaların **C**, görselleştirme ve simülasyon arayüzünün **Python (PyQt6)** ile geliştirildiği acil durum yönetim simülatörü.
 
+Windows'ta kurulumdan sonra [baslat.bat](baslat.bat) dosyasını çalıştırın. İlk kullanım için [kurulum adımlarını](#kurulum-ve-çalıştırma) izleyin.
+
+## Depo düzeni
+
+| Klasör | İçerik |
+| --- | --- |
+| [c_core/](c_core/) | Sıralama, arama, ekip atama ve rota algoritmaları ile ortak C arayüzü |
+| [python_app/](python_app/) | Komuta paneli, simülasyon, harita ve C motoru bağlantısı |
+| [data/](data/) | Ankara Merkez haritası, veri toplama betiği ve testlerde kullanılan Yenimahalle ağı |
+| [tests/](tests/) | Algoritma, simülasyon ve arayüz testleri |
+| [benchmarks/](benchmarks/) | Performans deneyleri ve [kayıtlı sonuçlar](benchmarks/results/) |
+| [docs/](docs/) | [Deney analizi](docs/analiz.md), [atama modeli](docs/dispatch_model.md) ve [çağrı önceliklendirme](docs/uye3_rapor_bolumu.md) |
+
 ## Sistem mimarisi
 
 - **C çekirdeği (`c_core/`):** Algoritmalar harici kütüphane kullanmadan C ile uygulanır ve paylaşımlı motor kitaplığı olarak derlenir.
 - **Python katmanı (`python_app/`):** PyQt6 masaüstü arayüzü, harita ve simülasyon akışı; `ctypes` ile C motoru bağlantısı ve `matplotlib` benchmark grafikleri.
-- **Veri (`data/`):** Ankara Merkez yol ağı; 42.325 kavşak, 75.324 yol parçası ve park/alan geometrileri.
+- **Veri (`data/`)** Ankara Merkez yol ağında 42.325 kavşak ve 75.324 yönlü kenar bulunur.
 
 ### Arayüz dosyaları
 
@@ -22,7 +35,7 @@ Her ekip üyesi kendi algoritma çiftinin **C implementasyonundan, Big-O analizi
 
 | Üye | Algoritma sorumluluğu (C + benchmark + rapor) | Python / entegrasyon payı | Dal |
 | --- | --- | --- | --- |
-| **Üye 1: Rota ve Graf** | `c_core/pathfinding.c` — CSR graf, sıfırdan Min-Heap, **Dijkstra vs. A*** (Haversine); 100–50.000 düğüm testleri. | Harita üzerinde canlı rota ve taranan düğüm görselleştirmesi (`map_viewer.py`). | `feat/c-pathfinding` |
+| **Üye 1: Rota ve Graf** | `c_core/pathfinding.c` — CSR graf, sıfırdan Min-Heap, **Dijkstra vs. A*** (Haversine); 100–50.000 düğüm testleri. | Harita üzerinde canlı rota ve taranan düğüm görselleştirmesi ([operation_map.py](python_app/operation_map.py)). | `feat/c-pathfinding` |
 | **Üye 2: Kaynak Atama** | `c_core/dispatch.c` — **Greedy vs. 0/1 Knapsack DP**; 20–1.000 eşzamanlı ihbar ve optimal çözüme uzaklık analizi. | Tick tabanlı sanal saat, araç meşgullük döngüsü ve ihbar kuyruğu (`simulation.py`). | `feat/c-dispatch` |
 | **Üye 3: Önceliklendirme** | `c_core/sorting.c` — **Merge Sort vs. Heap Sort**; 100–50.000 ihbar süre/bellek benchmark'ı ve grafik üretimi. | `c_bridge.py` (`ctypes` köprüsü), PyQt6 kontrol/kıyaslama paneli ve motor derleme betiği. | `feat/c-sorting-ui` |
 
