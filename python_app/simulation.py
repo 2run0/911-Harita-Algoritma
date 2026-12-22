@@ -54,7 +54,7 @@ GECISLER = {MUSAIT: YOLDA, YOLDA: MUDAHALEDE, MUDAHALEDE: DONUSTE, DONUSTE: MUSA
 TUR_MERKEZ_TIPI = {0: "HASTANE", 1: "ITFAIYE", 2: "POLIS"}
 TURLER = tuple(TUR_MERKEZ_TIPI)
 
-DEFAULT_MAP = ROOT / "data" / "ankara_yenimahalle.json"
+DEFAULT_MAP = ROOT / "data" / "ankara_merkez.json.gz"
 DISPATCH_ALGORITHMS = {"greedy": greedy_assign, "knapsack": knapsack_assign}
 SORT_ALGORITHMS = {"merge": merge_sort, "heap": heap_sort}
 ROUTE_ALGORITHMS = {"dijkstra": dijkstra_csr, "astar": astar_csr}

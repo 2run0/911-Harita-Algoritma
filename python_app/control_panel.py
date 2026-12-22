@@ -59,7 +59,7 @@ DEFAULT_SEED = 42
 MAX_CALL_COUNT = 50_000
 ANIM_INTERVAL_MS = 33  # ~30 FPS akıcı ekip hareketi
 STEP_GLIDE_MS = 360    # Tek adım ilerlemede yumuşak geçiş süresi
-DEFAULT_MAP_PATH = ROOT / "data" / "ankara_yenimahalle.json"
+DEFAULT_MAP_PATH = ROOT / "data" / "ankara_merkez.json.gz"
 
 TUR_ADLARI = {0: "SAĞLIK", 1: "YANGIN", 2: "ASAYİŞ"}
 TUR_EKIP_ONEK = {0: "AMB", 1: "ITF", 2: "POL"}
@@ -339,6 +339,12 @@ class CachedMapWidget(MapWidget):
         self.last_assigned_vehicle_id: int | None = None
         self.last_clicked_node_id: int | None = None
         self.show_visited: bool = False
+        self.show_local_roads: bool = False
+        self.show_station_labels: bool = False
+        self.show_calls: bool = True
+        self._zoom = 1.0
+        self._pan_offset = QPointF(0.0, 0.0)
+        self._pan_start: QPointF | None = None
 
         # Akıcı hareket durumu: [0.0, 1.0] arası alt-tick fazı
         self.tick_phase: float = 0.0
@@ -349,6 +355,7 @@ class CachedMapWidget(MapWidget):
         self._last_rendered_pos: dict[int, QPointF] = {}
 
         self._road_cache: QPixmap | None = None
+        self._local_roads_cache: QPixmap | None = None
         self._screen_points: list[QPointF] = []
         self._cache_build_count = 0
         self._stations = [
@@ -364,6 +371,29 @@ class CachedMapWidget(MapWidget):
 
     def _invalidate_cache(self):
         self._road_cache = None
+        self._local_roads_cache = None
+
+    def set_local_roads_visible(self, visible: bool):
+        self.show_local_roads = bool(visible)
+        self.update()
+
+    def set_station_labels_visible(self, visible: bool):
+        self.show_station_labels = bool(visible)
+        self.update()
+
+    def set_calls_visible(self, visible: bool):
+        self.show_calls = bool(visible)
+        self.update()
+
+    def _transform_base_point(self, point: QPointF) -> QPointF:
+        center = QPointF(self.width() / 2.0, self.height() / 2.0)
+        return QPointF(
+            center.x() + (point.x() - center.x()) * self._zoom + self._pan_offset.x(),
+            center.y() + (point.y() - center.y()) * self._zoom + self._pan_offset.y(),
+        )
+
+    def _screen_point(self, node_id: int) -> QPointF:
+        return self._transform_base_point(self._screen_points[node_id])
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -372,30 +402,67 @@ class CachedMapWidget(MapWidget):
     def _ensure_road_cache(self):
         if (
             self._road_cache is not None
+            and self._local_roads_cache is not None
             and self._road_cache.size() == self.size()
             and len(self._screen_points) == len(self.nodes)
         ):
             return
         w, h = max(1, self.width()), max(1, self.height())
         self._screen_points = [
-            super(CachedMapWidget, self).geo_to_screen(node["lat"], node["lon"]) for node in self.nodes
+            super(CachedMapWidget, self).geo_to_screen(node["lat"], node["lon"])
+            for node in self.nodes
         ]
         pixmap = QPixmap(w, h)
+        local_pixmap = QPixmap(w, h)
+        local_pixmap.fill(Qt.GlobalColor.transparent)
         colors = THEMES[self.theme]
         pixmap.fill(QColor(colors["map_bg"]))
 
         painter = QPainter(pixmap)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setPen(QPen(QColor(colors["road"]), 1.15))
+        local_painter = QPainter(local_pixmap)
+        local_painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         pts = self._screen_points
         n = len(pts)
+        road_styles = {
+            "trunk": ("#7888A5" if self.theme == "dark" else "#64748B", 1.8),
+            "primary": ("#64748B" if self.theme == "dark" else "#7C8799", 1.35),
+            "secondary": ("#46536A" if self.theme == "dark" else "#A2AAB8", 1.0),
+            "tertiary": ("#344055" if self.theme == "dark" else "#C2C8D1", 0.72),
+            "local": ("#283247" if self.theme == "dark" else "#D7DBE2", 0.48),
+        }
+        grouped_paths = {key: QPainterPath() for key in road_styles if key != "local"}
+        local_path = QPainterPath()
         for edge in self.edges:
             u, v = edge["u"], edge["v"]
-            if 0 <= u < n and 0 <= v < n:
-                painter.drawLine(pts[u], pts[v])
+            if not (0 <= u < n and 0 <= v < n):
+                continue
+            highway = str(edge.get("highway", "residential")).lower()
+            if highway in {"motorway", "motorway_link", "trunk", "trunk_link"}:
+                road_class = "trunk"
+            elif highway in {"primary", "primary_link"}:
+                road_class = "primary"
+            elif highway in {"secondary", "secondary_link"}:
+                road_class = "secondary"
+            elif highway in {"tertiary", "tertiary_link"}:
+                road_class = "tertiary"
+            else:
+                road_class = "local"
+            path = local_path if road_class == "local" else grouped_paths[road_class]
+            path.moveTo(pts[u])
+            path.lineTo(pts[v])
+        for road_class in ("tertiary", "secondary", "primary", "trunk"):
+            color, width = road_styles[road_class]
+            painter.setPen(QPen(QColor(color), width, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            painter.drawPath(grouped_paths[road_class])
+        local_color, local_width = road_styles["local"]
+        local_painter.setPen(QPen(QColor(local_color), local_width, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        local_painter.drawPath(local_path)
         painter.end()
+        local_painter.end()
 
         self._road_cache = pixmap
+        self._local_roads_cache = local_pixmap
         self._cache_build_count += 1
 
     def snapshot_vehicle_positions(self) -> dict[int, QPointF]:
@@ -405,8 +472,7 @@ class CachedMapWidget(MapWidget):
 
     def compute_vehicle_screen_point(self, vehicle: dict, station_slot: int = 0) -> QPointF:
         """Ekibin rota poligonu üzerindeki kesintisiz (süzülen) ekran konumunu hesaplar."""
-        pts = self._screen_points
-        n = len(pts)
+        n = len(self._screen_points)
         vid = int(vehicle["id"])
         durum = vehicle.get("durum")
         route = vehicle.get("route_nodes", [])
@@ -414,7 +480,7 @@ class CachedMapWidget(MapWidget):
         kalan = int(vehicle.get("kalan_sure", 0))
 
         if durum in (YOLDA, DONUSTE) and len(route) >= 2 and toplam > 0:
-            route_pts = [pts[nid] for nid in route if 0 <= nid < n]
+            route_pts = [self._screen_point(nid) for nid in route if 0 <= nid < n]
             if len(route_pts) >= 2:
                 if self.step_glide_active and vid in self.prev_vehicle_screen_pos:
                     # Tek adım modunda: bir önceki konumdan yeni tick başı oranına yumuşak kayma
@@ -432,7 +498,7 @@ class CachedMapWidget(MapWidget):
                 return _interpolate_polyline(route_pts, ratio)
 
         nid = int(vehicle.get("mevcut_node_id", 0))
-        base = pts[nid] if 0 <= nid < n else QPointF(0.0, 0.0)
+        base = self._screen_point(nid) if 0 <= nid < n else QPointF(0.0, 0.0)
         if durum == MUSAIT:
             target_pt = QPointF(base.x() + (station_slot - 1) * 14.0, base.y() + 17.0)
         else:
@@ -470,13 +536,22 @@ class CachedMapWidget(MapWidget):
 
         # 1. Önbellekteki statik yol ağını tek hamlede çiz
         if self._road_cache is not None:
+            center = QPointF(self.width() / 2.0, self.height() / 2.0)
+            painter.save()
+            painter.translate(
+                center.x() * (1.0 - self._zoom) + self._pan_offset.x(),
+                center.y() * (1.0 - self._zoom) + self._pan_offset.y(),
+            )
+            painter.scale(self._zoom, self._zoom)
             painter.drawPixmap(0, 0, self._road_cache)
+            if self._local_roads_cache is not None and (self.show_local_roads or self._zoom >= 1.8):
+                painter.drawPixmap(0, 0, self._local_roads_cache)
+            painter.restore()
 
         colors = THEMES[self.theme]
         call_palette = CALL_COLORS_DARK if self.theme == "dark" else CALL_COLORS_LIGHT
         state_palette = VEHICLE_STATE_COLORS_DARK if self.theme == "dark" else VEHICLE_STATE_COLORS_LIGHT
-        pts = self._screen_points
-        n = len(pts)
+        n = len(self._screen_points)
 
         # 2. Opsiyonel taranan düğümler
         if self.show_visited:
@@ -488,7 +563,7 @@ class CachedMapWidget(MapWidget):
                 painter.setBrush(QBrush(vis_color))
                 for nid in vis_vehicle.get("visited_nodes", []):
                     if 0 <= nid < n:
-                        painter.drawEllipse(pts[nid], 2.2, 2.2)
+                        painter.drawEllipse(self._screen_point(nid), 2.2, 2.2)
 
         # 3. Aktif ekip rotaları (İntikal düz, Merkeze dönüş kesikli)
         for vehicle in self.vehicles:
@@ -505,7 +580,7 @@ class CachedMapWidget(MapWidget):
             painter.setPen(QPen(route_color, width, pen_style, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
             for a, b in zip(route, route[1:]):
                 if 0 <= a < n and 0 <= b < n:
-                    painter.drawLine(pts[a], pts[b])
+                    painter.drawLine(self._screen_point(a), self._screen_point(b))
 
         # 4. Merkez rozetleri (H / İ / P)
         station_meta = {
@@ -520,9 +595,11 @@ class CachedMapWidget(MapWidget):
         label_font.setPointSize(8)
         label_font.setBold(True)
 
+        label_visible = self.show_station_labels or self._zoom >= 2.0
+        occupied_labels: list[QRectF] = []
         for node in self._stations:
             letter, title, hex_color = station_meta[node["tip"]]
-            pt = pts[int(node["id"])]
+            pt = self._screen_point(int(node["id"]))
             painter.setPen(QPen(QColor(colors["outline"]), 2.0))
             painter.setBrush(QBrush(QColor(hex_color)))
             painter.drawEllipse(pt, 10.5, 10.5)
@@ -530,29 +607,49 @@ class CachedMapWidget(MapWidget):
             painter.setPen(QColor("#FFFFFF"))
             painter.drawText(QRectF(pt.x() - 10, pt.y() - 10, 20, 20), Qt.AlignmentFlag.AlignCenter, letter)
 
-            painter.setFont(label_font)
-            text_rect = QRectF(pt.x() + 13, pt.y() - 9, 54, 18)
-            bg = QColor(colors["label_bg"])
-            bg.setAlpha(225)
-            painter.setPen(QPen(QColor(colors["border"]), 1.0))
-            painter.setBrush(QBrush(bg))
-            painter.drawRoundedRect(text_rect, 4, 4)
-            painter.setPen(QColor(colors["text"]))
-            painter.drawText(text_rect, Qt.AlignmentFlag.AlignCenter, title)
+            if label_visible:
+                text_rect = QRectF(pt.x() + 13, pt.y() - 9, 60, 18)
+                if not any(text_rect.adjusted(-3, -2, 3, 2).intersects(other) for other in occupied_labels):
+                    occupied_labels.append(text_rect)
+                    painter.setFont(label_font)
+                    bg = QColor(colors["label_bg"])
+                    bg.setAlpha(225)
+                    painter.setPen(QPen(QColor(colors["border"]), 1.0))
+                    painter.setBrush(QBrush(bg))
+                    painter.drawRoundedRect(text_rect, 4, 4)
+                    painter.setPen(QColor(colors["text"]))
+                    painter.drawText(text_rect, Qt.AlignmentFlag.AlignCenter, title)
 
         # 5. Çağrı noktaları
         calls_by_node: dict[int, list[dict]] = {}
-        for call in self.call_records:
-            nid = int(call["node_id"])
-            if 0 <= nid < n:
-                calls_by_node.setdefault(nid, []).append(call)
+        if self.show_calls:
+            for call in self.call_records:
+                nid = int(call["node_id"])
+                if 0 <= nid < n:
+                    calls_by_node.setdefault(nid, []).append(call)
 
+        call_clusters: dict[tuple, list[tuple[int, dict]]] = {}
         for node_id, calls in calls_by_node.items():
-            pt = pts[node_id]
+            pt = self._screen_point(node_id)
+            pinned = any(
+                int(call["id"]) == self.selected_call_id or node_id == self.last_clicked_node_id
+                for call in calls
+            )
+            cell = (round(pt.x() / 28), round(pt.y() / 28))
+            key = ("pinned", node_id) if pinned else ("cell", *cell)
+            call_clusters.setdefault(key, []).extend((node_id, call) for call in calls)
+
+        for cluster in call_clusters.values():
+            node_ids = [item[0] for item in cluster]
+            calls = [item[1] for item in cluster]
+            pt = QPointF(
+                sum(self._screen_point(node_id).x() for node_id in node_ids) / len(node_ids),
+                sum(self._screen_point(node_id).y() for node_id in node_ids) / len(node_ids),
+            )
             rep = max(calls, key=lambda c: (float(c["puan"]), -int(c["id"])))
             c_color = QColor(call_palette.get(int(rep["tur"]), PASTEL_ROSE))
             is_selected = any(int(c["id"]) == self.selected_call_id for c in calls)
-            is_clicked = node_id == self.last_clicked_node_id
+            is_clicked = any(node_id == self.last_clicked_node_id for node_id in node_ids)
 
             if is_selected or is_clicked:
                 ring_color = QColor(c_color)
@@ -561,13 +658,14 @@ class CachedMapWidget(MapWidget):
                 painter.setPen(QPen(ring_color, 2.2))
                 painter.drawEllipse(pt, 10.5, 10.5)
 
+            radius = 9.0 if len(calls) > 1 else 5.5
             painter.setPen(QPen(QColor(colors["outline"]), 1.4))
             painter.setBrush(QBrush(c_color))
-            painter.drawEllipse(pt, 5.5, 5.5)
+            painter.drawEllipse(pt, radius, radius)
             if len(calls) > 1:
                 painter.setFont(label_font)
-                painter.setPen(QColor(colors["text"]))
-                painter.drawText(QPointF(pt.x() + 8, pt.y() - 6), f"+{len(calls) - 1}")
+                painter.setPen(QColor("#FFFFFF"))
+                painter.drawText(QRectF(pt.x() - radius, pt.y() - radius, radius * 2, radius * 2), Qt.AlignmentFlag.AlignCenter, str(len(calls)))
 
         # 6. Akıcı süzülen ekipler
         veh_font = QFont(painter.font())
@@ -578,6 +676,8 @@ class CachedMapWidget(MapWidget):
         for vehicle in self.vehicles:
             vid = int(vehicle["id"])
             durum = vehicle["durum"]
+            if durum == MUSAIT and self._zoom < 1.8 and vid != self.selected_vehicle_id:
+                continue
             slot = 0
             if durum in (MUSAIT, MUDAHALEDE):
                 nid = int(vehicle["mevcut_node_id"])
@@ -616,6 +716,9 @@ class CachedMapWidget(MapWidget):
                 painter.drawText(tag_rect, Qt.AlignmentFlag.AlignCenter, code)
 
     def mousePressEvent(self, event):
+        if event.button() in (Qt.MouseButton.RightButton, Qt.MouseButton.MiddleButton):
+            self._pan_start = event.position()
+            return
         if event.button() != Qt.MouseButton.LeftButton:
             return
         self._ensure_road_cache()
@@ -623,7 +726,8 @@ class CachedMapWidget(MapWidget):
         cx, cy = click_pos.x(), click_pos.y()
         best_id = -1
         best_dist = float("inf")
-        for idx, pt in enumerate(self._screen_points):
+        for idx, base_pt in enumerate(self._screen_points):
+            pt = self._transform_base_point(base_pt)
             dx = pt.x() - cx
             dy = pt.y() - cy
             d = dx * dx + dy * dy
@@ -633,6 +737,41 @@ class CachedMapWidget(MapWidget):
         if best_id != -1:
             self.last_clicked_node_id = best_id
             self.node_selected.emit(best_id)
+
+    def mouseMoveEvent(self, event):
+        if self._pan_start is not None:
+            delta = event.position() - self._pan_start
+            self._pan_start = event.position()
+            self._pan_offset += delta
+            self.update()
+
+    def mouseReleaseEvent(self, event):
+        if event.button() in (Qt.MouseButton.RightButton, Qt.MouseButton.MiddleButton):
+            self._pan_start = None
+
+    def wheelEvent(self, event):
+        delta = event.angleDelta().y()
+        if not delta:
+            event.ignore()
+            return
+        old_zoom = self._zoom
+        new_zoom = max(1.0, min(8.0, old_zoom * (1.15 if delta > 0 else 1.0 / 1.15)))
+        if new_zoom == old_zoom:
+            event.accept()
+            return
+        cursor = event.position()
+        center = QPointF(self.width() / 2.0, self.height() / 2.0)
+        anchored = QPointF(
+            (cursor.x() - center.x() - self._pan_offset.x()) / old_zoom,
+            (cursor.y() - center.y() - self._pan_offset.y()) / old_zoom,
+        )
+        self._zoom = new_zoom
+        self._pan_offset = QPointF(
+            cursor.x() - center.x() - anchored.x() * new_zoom,
+            cursor.y() - center.y() - anchored.y() * new_zoom,
+        )
+        self.update()
+        event.accept()
 
 
 class ScrollableFigureCanvas(FigureCanvasQTAgg):
@@ -759,7 +898,7 @@ class ControlPanel(QWidget):
         map_layout.setSpacing(8)
 
         map_top = QHBoxLayout()
-        map_title = QLabel("ANKARA · YENİMAHALLE OPERASYON HARİTASI")
+        map_title = QLabel("ANKARA · MERKEZ OPERASYON HARİTASI")
         map_title.setObjectName("mapTitle")
         self.map_click_badge = QLabel("Haritada bir kavşağa tıklayarak yeni çağrı kaydı açabilirsiniz")
         self.map_click_badge.setObjectName("mutedHint")
@@ -783,9 +922,28 @@ class ControlPanel(QWidget):
         self.map_legend.setObjectName("mapHint")
         map_layout.addWidget(self.map_legend)
 
+        map_layers = QHBoxLayout()
+        map_layers.setSpacing(10)
+        self.local_roads_check = QCheckBox("Ara sokaklar")
+        self.station_labels_check = QCheckBox("Merkez adları")
+        self.calls_layer_check = QCheckBox("Çağrılar")
+        self.calls_layer_check.setChecked(True)
+        self.local_roads_check.setToolTip("Kapalıyken ara sokaklar yakınlaştırınca görünür.")
+        self.station_labels_check.setToolTip("Sağlık, itfaiye ve polis merkezlerinin adlarını gösterir.")
+        self.calls_layer_check.setToolTip("Çağrı işaretlerini gösterir veya gizler.")
+        map_layers.addWidget(self.local_roads_check)
+        map_layers.addWidget(self.station_labels_check)
+        map_layers.addWidget(self.calls_layer_check)
+        map_layers.addStretch(1)
+        map_layers.addWidget(QLabel("Tekerlek: yakınlaştır · Sağ tuş: taşı"))
+        map_layout.addLayout(map_layers)
+
         self.map_widget = CachedMapWidget(str(self.map_path))
         self.map_widget.vehicle_codes = self._vehicle_codes
         self.map_widget.setMinimumSize(560, 580)
+        self.local_roads_check.toggled.connect(self.map_widget.set_local_roads_visible)
+        self.station_labels_check.toggled.connect(self.map_widget.set_station_labels_visible)
+        self.calls_layer_check.toggled.connect(self.map_widget.set_calls_visible)
         map_layout.addWidget(self.map_widget, 1)
         self.splitter.addWidget(map_container)
 

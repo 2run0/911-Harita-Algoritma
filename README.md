@@ -1,12 +1,12 @@
 # BMT-317: 112 Acil Durum Çağrı, Kaynak Atama ve Dinamik Rota Optimizasyon Simülatörü
 
-Ankara/Yenimahalle yol ağı üzerinde çalışan; performans kritik algoritmaların **C**, görselleştirme ve simülasyon arayüzünün **Python (PyQt6)** ile geliştirildiği acil durum yönetim simülatörü.
+Ankara Merkez yol ağı üzerinde çalışan; performans kritik algoritmaların **C**, görselleştirme ve simülasyon arayüzünün **Python (PyQt6)** ile geliştirildiği acil durum yönetim simülatörü.
 
 ## Hedeflenen sistem mimarisi
 
 - **C çekirdeği (`c_core/`):** Algoritmalar harici kütüphane kullanmadan C ile uygulanır ve paylaşımlı motor kitaplığı olarak derlenir.
 - **Python katmanı (`python_app/`):** PyQt6 masaüstü arayüzü, harita ve simülasyon akışı; `ctypes` ile C motoru bağlantısı ve `matplotlib` benchmark grafikleri.
-- **Veri (`data/`):** Ankara Yenimahalle yol ağı ve simülasyonda kullanılan kavşak/kenar bilgileri.
+- **Veri (`data/`):** Ankara Merkez yol ağı; 42.325 kavşak, 75.324 yol parçası ve park/alan geometrileri.
 
 ## 3 kişilik iş bölümü
 
@@ -22,18 +22,21 @@ Her ekip üyesi kendi algoritma çiftinin **C implementasyonundan, Big-O analizi
 
 ## Kurulum ve çalıştırma
 
-Python 3.10 veya üstü ve GCC uyumlu bir C derleyicisi gerekir. Windows'ta MinGW-w64 GCC'yi PATH'e ekleyin.
+Python 3.10 veya üstü gerekir. Tam komuta merkezi için PyQt6, matplotlib ve GCC uyumlu bir C derleyicisi gerekir. Windows'ta MinGW-w64 GCC'yi PATH'e ekleyin.
 
 ```bash
 # Python bağımlılıkları
 python -m pip install PyQt6 matplotlib
 
-# C motorunu derle
-python python_app/build_engine.py
+# Varsayılan uygulama: yüksek ayrıntılı Merkez Ankara haritası
+python python_app/map_viewer.py
 
-# Uygulamayı başlat
+# Tam komuta merkezi ve C algoritmaları
+python python_app/build_engine.py
 python python_app/control_panel.py
 ```
+
+Windows'ta `baslat.bat` büyük harita uygulamasını, `baslat_komuta_merkezi.bat` ise C algoritmalarını içeren tam komuta merkezini açar. Harita verisi `data/ankara_merkez.json.gz` dosyasından yüklenir.
 
 ## Test ve benchmark
 
