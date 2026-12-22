@@ -9,7 +9,7 @@ if __package__ in (None, ""):
 
 import math
 import time
-from PyQt6.QtCore import QLineF, QThread, QTimer, Qt, pyqtSignal
+from PyQt6.QtCore import QLineF, QSignalBlocker, QThread, QTimer, Qt, pyqtSignal
 from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import (
     QApplication, QBoxLayout, QComboBox, QDialog, QFormLayout, QFrame, QGridLayout,
@@ -75,6 +75,7 @@ class ControlPanel(AnalysisPanelMixin, QWidget):
         self._shared_csr = None
         self.theme = "light"
         self._tick_worker = None
+        self._pending_roads = []
         self.worker: BenchmarkWorker | None = None
         self.ab_worker: CrisisABWorker | None = None
         self._last_benchmark_payload: dict | None = None
@@ -359,6 +360,7 @@ class ControlPanel(AnalysisPanelMixin, QWidget):
         self.history_table.itemSelectionChanged.connect(self._history_selected)
         self.call_stack.addWidget(self.history_table)
         self._history_key = None
+        self._history_rows = {}
         op_layout.addWidget(self.call_stack, 4)
         self.page_box = QWidget()
         pages = QHBoxLayout(self.page_box)
@@ -732,6 +734,7 @@ class ControlPanel(AnalysisPanelMixin, QWidget):
         self.log_toggle_btn.toggled.connect(self._toggle_event_log)
 
         self.map_widget.node_selected.connect(self.on_map_node_clicked)
+        self.map_widget.road_selected.connect(self._select_road)
         self.map_widget.clear_roads_requested.connect(self.clear_all_road_modifiers)
 
         self.sort_combo.currentIndexChanged.connect(self._on_algo_changed)
@@ -801,12 +804,15 @@ class ControlPanel(AnalysisPanelMixin, QWidget):
         records = [(i, r) for i, r in enumerate(self.engine.completed[start:], start)
                    if not critical or r["call"]["oncelik"] == 5]
         table = self.history_table
+        if not append:
+            self._history_rows.clear()
         offset = table.rowCount() if append else 0
         self.history_button.setText(f"Geçmiş ({number(offset + len(records))})")
         table.blockSignals(True)
         table.setRowCount(offset + len(records))
         for row, (i, record) in enumerate(records, offset):
             c = record["call"]
+            self._history_rows[c["id"]] = row
             for col, text in enumerate([f"#{c['id']}", TUR_ADLARI[c["tur"]], str(c["oncelik"]),
                                         str(len(record["arac_ids"])), f"{record['tamamlanma_tick']} dk"]):
                 item = QTableWidgetItem(text)
@@ -995,18 +1001,19 @@ class ControlPanel(AnalysisPanelMixin, QWidget):
             elif action == "traffic":
                 self.engine.set_dynamic_traffic(*args)
                 self.map_widget.act_dynamic.setChecked(args[0])
+            elif action == "closures":
+                self._restore_closures(args[0])
             elif action == "road":
                 self._apply_road_change(*args)
             elif action == "clear_roads":
                 self.engine.clear_road_modifiers(args[0])
-            else:
-                self.engine.clear_road_modifiers()
+            elif action == "scenario":
                 key = args[0]
                 self.scenario_combo.blockSignals(True)
                 self.scenario_combo.setCurrentIndex(self.scenario_combo.findData(key))
                 self.scenario_combo.blockSignals(False)
                 if key != "normal":
-                    outcome = apply_scenario_to_engine(self.engine, key, seed=2026)
+                    outcome = apply_scenario_to_engine(self.engine, key, preserve_closures=True)
                     for c in outcome["added_calls"]:
                         self._call_meta[c["id"]] = c
 
@@ -1040,7 +1047,7 @@ class ControlPanel(AnalysisPanelMixin, QWidget):
         self.reset_simulation(scenario_key=scenario_key, keep_traffic=True)
         self.tabs.setCurrentIndex(0)
         self._record_input("scenario", scenario_key)
-        outcome = apply_scenario_to_engine(self.engine, scenario_key, seed=2026)
+        outcome = apply_scenario_to_engine(self.engine, scenario_key, preserve_closures=True)
         for c in outcome["added_calls"]:
             self._call_meta[c["id"]] = c
         zone = outcome["zone"]
@@ -1060,12 +1067,35 @@ class ControlPanel(AnalysisPanelMixin, QWidget):
         self.start_simulation()
 
     def clear_all_road_modifiers(self):
+        if not self.engine.road_modifiers:
+            return
         phase = self.map_widget.tick_phase
         self._record_input("clear_roads", phase)
         cleared = self.engine.clear_road_modifiers(phase)
         if cleared:
             self._log(f"[dk {self.engine.now}] Tüm kapalı yollar ve trafik kısıtları kaldırıldı.")
         self._sync_ui()
+
+    def _restore_closures(self, pairs):
+        for u, v in pairs:
+            self.engine.set_road_state(u, v, 0, bidirectional=False, reroute_active=False)
+
+    def _select_road(self, u, v):
+        if u < 0:
+            self._log("Yol seçilemedi. Çizgiye yaklaşıp tekrar tıklayın.")
+            return
+        mult = TRAFFIC_MULTIPLIER if self.map_widget.interaction_mode == "traffic" else 0.0
+        if self._tick_worker is not None:
+            # İşçi C grafını kullanırken değişikliği adım sonuna bırak.
+            self._pending_roads.append((u, mult, 0.0, v))
+            return
+        self._commit_road(u, mult, self.map_widget.tick_phase, v)
+
+    def _commit_road(self, *args):
+        self.map_widget.act_traffic.setChecked(True)
+        if self._apply_road_change(*args):
+            self._record_input("road", *args)
+            self._sync_ui()
 
     def on_map_node_clicked(self, node_id: int):
         if self._tick_worker is not None:
@@ -1077,14 +1107,27 @@ class ControlPanel(AnalysisPanelMixin, QWidget):
             return
 
         mult = TRAFFIC_MULTIPLIER if mode == "traffic" else 0.0
-        phase = self.map_widget.tick_phase
-        if self._apply_road_change(node_id, mult, phase):
-            self._record_input("road", node_id, mult, phase)
-            self._sync_ui()
+        self._commit_road(node_id, mult, self.map_widget.tick_phase)
 
-    def _apply_road_change(self, node_id, mult, phase):
-        pairs, rerouted = self.engine.apply_corridor_modifier(
-            node_id, multiplier=mult, max_segments=4, phase=phase)
+    def _apply_road_change(self, node_id, mult, phase, endpoint=None):
+        if endpoint is None:
+            pairs, rerouted = self.engine.apply_corridor_modifier(
+                node_id, multiplier=mult, max_segments=4, phase=phase)
+        else:
+            graph = self.engine.csr_graph
+            u, v = node_id, endpoint
+            pairs = [pair for pair in ((u, v), (v, u)) if graph.has_edge(*pair)]
+            if pairs:
+                current = [self.engine.road_modifiers.get(pair, 1) for pair in pairs]
+                if mult > 0 and 0 in current:
+                    self._log("Yol kapalı. Yoğun trafik ayarı kapalı yolu açmaz.")
+                    return False
+                if all(value == mult for value in current):
+                    self._log("Yol zaten kapalı." if mult == 0 else "Yol zaten yoğun.")
+                    return False
+                self.engine.set_road_state(u, v, mult, reroute_active=False)
+                rerouted = self.engine.reroute_affected_vehicles(pairs, phase)
+                pairs = pairs[:1]  # İki yön haritada tek parça olarak gösterilir.
         if not pairs:
             self._log(f"[dk {self.engine.now}] Kavşak {node_id} · Yol seçilemedi. "
                       "Aynı cadde üzerindeki başka bir kavşağı seçin.")
@@ -1143,12 +1186,9 @@ class ControlPanel(AnalysisPanelMixin, QWidget):
             f"C Linear: {res['linear_steps']} adım vs Binary: {res['binary_steps']} adım ({res['n']} kayıt)"
         )
         for index, table in enumerate((self.active_table, self.pending_table, self.history_table)):
-            matches = table.findItems(f"#{target_id}", Qt.MatchFlag.MatchExactly)
-            if matches:
+            if table.selectedItems():
                 self._switch_call_view(index)
-                table.setCurrentCell(matches[0].row(), 0)
-                table.selectRow(matches[0].row())
-                table.scrollToItem(matches[0])
+                table.scrollToItem(table.currentItem())
                 break
         self._update_assignment_explanation(state)
         self.map_widget.update()
@@ -1167,6 +1207,12 @@ class ControlPanel(AnalysisPanelMixin, QWidget):
 
     def _on_team_filter_changed(self, index: int):
         self._team_filter_tur = None if index <= 0 else (index - 1)
+        m = self.map_widget
+        if m.selected_call_id is None and self._team_filter_tur is not None:
+            if not any(v["id"] == m.selected_vehicle_id and v["tur"] == self._team_filter_tur
+                       for v in m.vehicles):
+                m.selected_vehicle_id = None
+                m.act_follow.setChecked(False)
         self._sync_ui()
 
     def _on_algo_changed(self):
@@ -1176,7 +1222,8 @@ class ControlPanel(AnalysisPanelMixin, QWidget):
         self.engine.set_sort_algo(sort_key)
         self.engine.set_dispatch_algo(dispatch_key)
         self.engine.set_route_algo(route_key)
-        self._update_summary(self.engine.get_stats(), self.engine.pending)
+        state = self.engine.get_state()
+        self._update_summary(state["istatistikler"], state["bekleyen_ihbarlar"])
         self._log(
             f"[dk {self.engine.now}] Algoritmalar: {sort_key.upper()} · {dispatch_key.upper()} · {route_key.upper()}"
         )
@@ -1320,6 +1367,7 @@ class ControlPanel(AnalysisPanelMixin, QWidget):
             self._start_background_tick()
             return
         prev_positions = self.map_widget.snapshot_vehicle_positions()
+        self.map_widget.step_start_phase = self.map_widget.tick_phase
         self.map_widget.tick_phase = 0.0
         self._execute_tick()
         if prev_positions:
@@ -1359,6 +1407,9 @@ class ControlPanel(AnalysisPanelMixin, QWidget):
             self._log(f"Simülasyon adımı başarısız · {worker.error}")
         else:
             self._execute_tick(worker.events)
+        pending, self._pending_roads = self._pending_roads, []
+        for args in pending:
+            self._commit_road(*args)
         self._last_frame_ts = time.perf_counter()
 
     def closeEvent(self, event):
@@ -1393,6 +1444,8 @@ class ControlPanel(AnalysisPanelMixin, QWidget):
 
     def reset_simulation(self, *, scenario_key="normal", keep_traffic=False):
         traffic = keep_traffic and self.engine.dynamic_traffic
+        closures = tuple(pair for pair, value in self.engine.road_modifiers.items()
+                         if value == 0) if keep_traffic else ()
         self.pause_simulation()
         self.critical_filter.setChecked(False)
         self.pending_page = 0
@@ -1415,6 +1468,10 @@ class ControlPanel(AnalysisPanelMixin, QWidget):
         if traffic:
             self.engine.set_dynamic_traffic(True)
             self._record_input("traffic", True, 0.0)
+        if closures:
+            self._restore_closures(closures)
+            self._record_input("closures", closures)
+        self.map_widget.hover_road = None
         self._history_key = None
         self._last_location = None
         self.map_widget.act_follow.setChecked(False)
@@ -1424,10 +1481,10 @@ class ControlPanel(AnalysisPanelMixin, QWidget):
         self.map_widget.selected_call_id = None
         self.map_widget.selected_vehicle_id = None
         self.map_widget.last_assigned_vehicle_id = None
-        self.map_widget.last_clicked_node_id = None
         self.map_widget.tick_phase = 0.0
         self.map_widget.step_glide_active = False
         self.map_widget._scan_key = None
+        self.map_widget.prev_vehicle_world_pos.clear()
         self.map_widget._last_rendered_world_pos.clear()
         self.map_widget._last_rendered_pos.clear()
         self.map_widget.reset_camera()
@@ -1535,9 +1592,11 @@ class ControlPanel(AnalysisPanelMixin, QWidget):
         if self.critical_filter.isChecked():
             pending = [c for c in pending if c["oncelik"] == 5]
             active = [c for c in active if c["oncelik"] == 5]
-        hidden = stats["bekleyen"] + stats["aktif"] - len(active) - len(pending)
+        self._update_history()
+        hidden = (stats["bekleyen"] + stats["aktif"] + stats["tamamlanan"]
+                  - len(active) - len(pending) - self.history_table.rowCount())
         self.critical_filter.setText(f"Kritik · {hidden} gizli" if hidden else "Yalnız kritik")
-        self.critical_filter.setToolTip("Bekleyen ve aktif çağrılarda önceliği 5 olanları göster")
+        self.critical_filter.setToolTip("Bekleyen, aktif ve geçmiş çağrılarda yalnızca önceliği 5 olanları göster")
         self.card_active.set_value(number(stats["aktif"]))
         self.card_done.set_value(number(stats["tamamlanan"]))
         self.card_teams.set_value(f"{stats['musait_arac']}/{stats['arac_sayisi']}")
@@ -1547,9 +1606,9 @@ class ControlPanel(AnalysisPanelMixin, QWidget):
         self.map_widget._cluster_key = None
         self.map_widget.call_records = pending + active
         self.map_widget.vehicles = vehicles
-        self.map_widget.follow_team()
         self.map_widget.comparison_graph = self.engine.csr_graph
         self.map_widget.road_modifiers = state.get("yol_durumlari", [])
+        self.map_widget.modified_segments = {tuple(sorted(pair)) for pair in self.engine.road_modifiers}
         factor = self.engine.csr_graph.traffic_factor if self.engine.csr_graph else 1
         self.map_widget.road_signature = (factor, tuple(self.engine.road_modifiers.items()))
         self._refresh_layers()
@@ -1560,7 +1619,6 @@ class ControlPanel(AnalysisPanelMixin, QWidget):
             self.map_widget._position_floating_bar()
         self.map_widget.update()
 
-        self._update_history()
         self.btn_view_active.setText(f"Aktif ({number(len(active))})")
         self.btn_view_pending.setText(f"Bekleyen ({number(len(pending))})")
         cid = self.map_widget.selected_call_id
@@ -1581,16 +1639,22 @@ class ControlPanel(AnalysisPanelMixin, QWidget):
             self._show_active_calls(active, vehicles)
             self._show_pending_calls(pending[start:start + self.page_size], now_tick)
             for index, table in enumerate(tables):
-                hits = table.findItems(f"#{cid}", Qt.MatchFlag.MatchExactly) if cid is not None else []
-                if hits:
+                row = None
+                if cid is not None:
+                    if index == 0:
+                        row = next((i for i, c in enumerate(active) if c["id"] == cid), None)
+                    elif index == 1 and pending_row is not None:
+                        row = pending_row - start
+                    elif index == 2:
+                        row = self._history_rows.get(cid)
+                if row is not None:
                     if self.call_stack.currentIndex() != index and getattr(self, "_last_location", None) != (cid, index):
                         self._switch_call_view(index)
                     self._last_location = (cid, index)
-                    row = hits[0].row()
                     table.setCurrentCell(row, 0)
                     table.selectRow(row)
                     if index == 0:
-                        self.map_widget.selected_vehicle_id = hits[0].data(Qt.ItemDataRole.UserRole)[1]
+                        self.map_widget.selected_vehicle_id = table.item(row, 0).data(Qt.ItemDataRole.UserRole)[1]
                     elif index == 2:
                         self.map_widget.selected_vehicle_id = None
                 else:
@@ -1598,7 +1662,9 @@ class ControlPanel(AnalysisPanelMixin, QWidget):
         finally:
             for table in tables:
                 table.blockSignals(False)
-        self._show_vehicles(vehicles)
+        self.map_widget.follow_team()
+        with QSignalBlocker(self.vehicle_table):
+            self._show_vehicles(vehicles)
         self._update_assignment_explanation(state)
 
     def _decision_text(self, message):
@@ -1734,8 +1800,11 @@ class ControlPanel(AnalysisPanelMixin, QWidget):
             v for v in vehicles if self._team_filter_tur is None or int(v["tur"]) == self._team_filter_tur
         ]
         self.vehicle_table.setRowCount(len(filtered))
+        selected_row = None
         for row, v in enumerate(filtered):
             vid = int(v["id"])
+            if vid == self.map_widget.selected_vehicle_id:
+                selected_row = row
             code = self._vehicle_codes.get(vid, f"EKP-{vid}")
             call_text = f"#{v['atanan_ihbar_id']}" if v["atanan_ihbar_id"] is not None else "—"
             values = [
@@ -1752,6 +1821,12 @@ class ControlPanel(AnalysisPanelMixin, QWidget):
                 if col == 2:
                     cell.setForeground(QColor(state_palette.get(v["durum"], "#16A34A")))
                 self.vehicle_table.setItem(row, col, cell)
+        if selected_row is None:
+            self.vehicle_table.setCurrentCell(-1, -1)
+            self.vehicle_table.clearSelection()
+        elif self.vehicle_table.currentRow() != selected_row:
+            self.vehicle_table.setCurrentCell(selected_row, 0)
+            self.vehicle_table.selectRow(selected_row)
 
     def _active_selection_changed(self):
         row = self.active_table.currentRow()

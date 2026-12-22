@@ -253,7 +253,8 @@ def build_scenario_plan(
     }
 
 
-def apply_scenario_to_engine(engine, scenario_key: str, seed: int = 2026) -> dict:
+def apply_scenario_to_engine(engine, scenario_key: str, seed: int = 2026, *,
+                             preserve_closures: bool = False) -> dict:
     """Verilen SimulationEngine üzerine afet senaryosunu (hasar bölgesi + yol kapanması + çağrılar) uygular."""
     plan = build_scenario_plan(engine.nodes, engine.edges, scenario_key, seed=seed)
     from python_app.simulation import MAX_CALL_COUNT
@@ -261,11 +262,18 @@ def apply_scenario_to_engine(engine, scenario_key: str, seed: int = 2026) -> dic
         raise ValueError("Afet senaryosu için çağrı kapasitesi yetersiz.")
     engine.active_zones = [plan["zone"]]
 
+    # Canlı haritada kapanmaları operatör yönetir. A/B deneyinde afet planı geçerlidir.
+    closed = plan["closed_edges"]
+    congested = plan["congested_edges"]
+    if preserve_closures:
+        closed = []
+        blocked = {tuple(sorted(pair)) for pair, value in engine.road_modifiers.items() if value == 0}
+        congested = [(u, v, mult) for u, v, mult in congested if tuple(sorted((u, v))) not in blocked]
     affected: list[tuple[int, int]] = []
-    for u, v in plan["closed_edges"]:
+    for u, v in closed:
         engine.set_road_state(u, v, 0.0, bidirectional=True, reroute_active=False)
         affected.extend(((u, v), (v, u)))
-    for u, v, mult in plan["congested_edges"]:
+    for u, v, mult in congested:
         engine.set_road_state(u, v, mult, bidirectional=True, reroute_active=False)
         affected.extend(((u, v), (v, u)))
 
@@ -276,8 +284,8 @@ def apply_scenario_to_engine(engine, scenario_key: str, seed: int = 2026) -> dic
         "scenario": plan["spec"],
         "zone": plan["zone"],
         "added_calls": added_calls,
-        "closed_count": len(plan["closed_edges"]),
-        "congested_count": len(plan["congested_edges"]),
+        "closed_count": len(blocked) if preserve_closures else len(closed),
+        "congested_count": len(congested),
         "rerouted_vehicles": rerouted,
     }
 

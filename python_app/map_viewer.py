@@ -202,9 +202,19 @@ class MapWidget(QWidget):
         self.tert_tiles = [[[] for _ in range(tn)] for _ in range(tn)]
         best_segment_per_street = {}
 
+        # Çizilen parçaları uç noktalarıyla birlikte konuma göre dizinle.
+        self.road_cells = {}
+        self.road_cell_size = max(self.world_w, self.world_h) / 128
         for (u, v), (tier, name) in unique_segments.items():
             p1, p2 = self.world_pts[u], self.world_pts[v]
             line = QLineF(p1, p2)
+            size = self.road_cell_size
+            x0, x1 = sorted((int(p1.x() // size), int(p2.x() // size)))
+            y0, y1 = sorted((int(p1.y() // size), int(p2.y() // size)))
+            segment = (u, v, tier, name)
+            for x in range(x0, x1 + 1):
+                for y in range(y0, y1 + 1):
+                    self.road_cells.setdefault((x, y), []).append(segment)
 
             if tier in ("residential", "tertiary"):
                 mx = (p1.x() + p2.x()) * 0.5

@@ -20,6 +20,72 @@ class PanelTest(unittest.TestCase):
     def setUp(self):
         self.panel.reset_simulation()
 
+    def test_team_selection_tracks_identity_not_row(self):
+        p, m = self.panel, self.panel.map_widget
+        p.team_filter_combo.setCurrentIndex(0)
+        self.addCleanup(p.team_filter_combo.setCurrentIndex, 0)
+        p.vehicle_table.setCurrentCell(0, 0)
+        self.assertEqual(m.selected_vehicle_id, 0)
+        m.act_follow.setChecked(True)
+        p.team_filter_combo.setCurrentIndex(3)
+        self.assertIsNone(m.selected_vehicle_id)
+        self.assertFalse(p.vehicle_table.selectedItems())
+        self.assertFalse(m.act_follow.isChecked())
+        p.vehicle_table.setCurrentCell(0, 0)
+        code = p.vehicle_table.currentItem().text()
+        p.team_filter_combo.setCurrentIndex(0)
+        self.assertEqual(p.vehicle_table.currentItem().text(), code)
+        p.reset_simulation()
+        self.assertFalse(p.vehicle_table.selectedItems())
+
+    def test_history_filter_count_and_index(self):
+        p = self.panel
+        for priority in (3, 5):
+            p.priority_spin.setValue(priority)
+            p.add_map_call(p.engine.stations[0][0])
+        p.engine.run(40)
+        p._sync_ui()
+        self.assertEqual(p.history_table.rowCount(), 2)
+        p.critical_filter.setChecked(True)
+        self.assertIn("1 gizli", p.critical_filter.text())
+        self.assertEqual(p._history_rows, {1: 0})
+        p.search_input.setText("0")
+        p.search_call_by_id()
+        self.assertEqual(p.history_table.currentItem().text(), "#0")
+        p.reset_simulation()
+        self.assertFalse(p._history_rows)
+
+    def test_open_roads_preserves_zone_and_skips_empty_replay(self):
+        p = self.panel
+        p.clear_all_road_modifiers()
+        self.assertFalse(p._timeline)
+        p.load_disaster_scenario("deprem_merkez")
+        zones = list(p.engine.active_zones)
+        self.assertTrue(zones)
+        p._commit_road(861, 0, 0, 839)
+        p.clear_all_road_modifiers()
+        for replay in (False, True):
+            if replay:
+                p.replay_run()
+            self.assertEqual(p.map_widget.disaster_zones, zones)
+            self.assertFalse(p.engine.road_modifiers)
+        p.reset_simulation()
+        self.assertFalse(p.engine.active_zones)
+
+    def test_manual_step_keeps_partial_progress(self):
+        p, m = self.panel, self.panel.map_widget
+        p.add_random_batch()
+        p._execute_tick()
+        m.tick_phase = 0.65
+        v = next(v for v in m.vehicles if v["durum"] == YOLDA and v["kalan_sure"] > 1)
+        before = m.compute_vehicle_screen_point(v)
+        m._last_rendered_pos[v["id"]] = before
+        p.step_simulation()
+        self.assertTrue(m.step_glide_active)
+        after = next(w for w in m.vehicles if w["id"] == v["id"])
+        self.assertLess(QLineF(before, m.compute_vehicle_screen_point(after)).length(), 0.001)
+        p.pause_simulation()
+
     def test_partial_batch_replay(self):
         from unittest.mock import patch
         p = self.panel
@@ -80,6 +146,44 @@ class PanelTest(unittest.TestCase):
             self.assertFalse(p.replay_button.isEnabled())
         finally:
             p.map_widget.click_mode_combo.setCurrentIndex(0)
+
+    def test_click_actual_road_and_preserve_across_scenarios(self):
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtTest import QTest
+        p = self.panel
+        m = p.map_widget
+        m.click_mode_combo.setCurrentIndex(2)
+        self.addCleanup(m.click_mode_combo.setCurrentIndex, 0)
+        m.act_traffic.setChecked(False)
+        for v in (23257, 839):
+            midpoint = QLineF(m.world_pts[861], m.world_pts[v]).center()
+            m.focus_world_point(midpoint, min_zoom=12)
+            pos = m.world_to_screen(midpoint).toPoint()
+            self.assertEqual(m._road_at(pos)[:2], tuple(sorted((861, v))))
+            QTest.mouseClick(m, Qt.MouseButton.LeftButton, pos=pos)
+            self.assertIn((861, v), p.engine.road_modifiers)
+            self.assertTrue(m.show_traffic_layer)
+        closed = set(p.engine.road_modifiers)
+        self.assertEqual({tuple(sorted(edge)) for edge in closed}, {(861, 23257), (839, 861)})
+        m.click_mode_combo.setCurrentIndex(1)
+        QTest.mouseClick(m, Qt.MouseButton.LeftButton, pos=pos)
+        self.assertEqual(set(p.engine.road_modifiers.values()), {0})
+        self.assertEqual(len(p._timeline[0]), 2)
+        p.replay_run()
+        self.assertEqual(set(p.engine.road_modifiers), closed)
+        for i in [*range(1, p.scenario_combo.count()), 0]:
+            p.scenario_combo.setCurrentIndex(i)
+            for replay in (False, True):
+                if replay:
+                    p.replay_run()
+                self.assertEqual({k for k, value in p.engine.road_modifiers.items() if not value}, closed)
+                self.assertTrue(all(p.engine.csr_graph.edge_weight(*edge) >= 1e8 for edge in closed))
+                self.assertEqual(len([r for r in m.road_modifiers if not r["carpan"]]), 2)
+        p.clear_all_road_modifiers()
+        p.scenario_combo.setCurrentIndex(1)
+        self.assertNotIn(0, p.engine.road_modifiers.values())
+        p.reset_simulation()
+        self.assertFalse(p.engine.road_modifiers)
 
     def test_kizilay_road_log_and_replay(self):
         p = self.panel
@@ -266,9 +370,15 @@ class PanelTest(unittest.TestCase):
         self.assertEqual(p.pending_page, 1)
         self.assertEqual(p.pending_table.currentRow(), 24)
         p.step_simulation()
+        p.map_widget.click_mode_combo.setCurrentIndex(2)
+        self.addCleanup(p.map_widget.click_mode_combo.setCurrentIndex, 0)
+        p._select_road(839, 861)
+        self.assertTrue(p._pending_roads)
         self.assertTrue(p._tick_worker.wait(15000))
         self.app.processEvents()
         self.assertIsNone(p._tick_worker)
+        self.assertEqual(p.engine.road_modifiers[(861, 839)], 0)
+        self.assertFalse(p._pending_roads)
         self.assertEqual(p.engine.now, 1)
         self.assertTrue(p.tabs.isEnabled())
         self.assertLessEqual(p.pending_table.rowCount(), 100)
@@ -400,6 +510,11 @@ class PanelTest(unittest.TestCase):
 
     def test_blocked_calls_visible_in_queue_and_results(self):
         p = self.panel
+        # Canlı senaryo artık kendiliğinden yol kapatmaz. Engelleri önceden oluştur.
+        from python_app.scenarios import build_scenario_plan
+        plan = build_scenario_plan(p.engine.nodes, p.engine.edges, "zincirleme_kaza", seed=2026)
+        for u, v in plan["closed_edges"]:
+            p.engine.set_road_state(u, v, 0, reroute_active=False)
         p.load_disaster_scenario("zincirleme_kaza")
         p.engine.run(60)
         p._sync_ui()
@@ -409,5 +524,18 @@ class PanelTest(unittest.TestCase):
         self.assertIn("Dönüş yok", labels)
         self.assertIn("Gidiş yolu yok", p.blocked_info.text())
         self.assertIn("Dönüş yolu yok", p.blocked_info.text())
+        reasons = p.blocked_info.text()
+        initial = p.route_combo.currentIndex()
+        self.addCleanup(p.route_combo.setCurrentIndex, initial)
+        p.route_combo.setCurrentIndex(1 - initial)
+        self.assertEqual(p.blocked_info.text(), reasons)
+        blocked = {c["id"] for c in p.engine.get_state()["bekleyen_ihbarlar"] if c["rota_engeli"]}
         p.clear_all_road_modifiers()
         self.assertTrue(p.pending_table.isColumnHidden(6))
+        self.assertFalse(p.blocked_info.text())
+        for call in p.engine.get_state()["bekleyen_ihbarlar"]:
+            if call["id"] in blocked:
+                self.assertIn("Sonraki turda", call["atama_aciklamasi"])
+        p._execute_tick()
+        self.assertFalse(any("Sonraki turda" in call["atama_aciklamasi"]
+                             for call in p.engine.get_state()["bekleyen_ihbarlar"]))

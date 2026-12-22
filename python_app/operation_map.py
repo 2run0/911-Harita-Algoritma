@@ -82,6 +82,7 @@ class CachedMapWidget(MapWidget):
     """HiDPI QPixmap önbellekli Merkez Ankara vektör haritası, yüzer minimal kontroller ve 30 FPS 112 katmanı."""
 
     node_selected = pyqtSignal(int)
+    road_selected = pyqtSignal(int, int)
     clear_roads_requested = pyqtSignal()
 
     def __init__(self, json_path: str, map_data: dict | None = None):
@@ -93,13 +94,14 @@ class CachedMapWidget(MapWidget):
         self.interaction_mode: str = "call"  # 'call' | 'traffic' | 'close'
         self.call_records: list[dict] = []
         self.vehicles: list[dict] = []
+        self.hover_road = None
+        self.modified_segments = set()
         self.road_modifiers: list[dict] = []
         self.disaster_zones: list[dict] = []
         self.vehicle_codes: dict[int, str] = {}
         self.selected_call_id: int | None = None
         self.selected_vehicle_id: int | None = None
         self.last_assigned_vehicle_id: int | None = None
-        self.last_clicked_node_id: int | None = None
 
         # Görünürlük katmanları ("Katmanlar ▾" menüsünden açılıp kapatılabilir)
         self.show_calls: bool = True
@@ -118,6 +120,7 @@ class CachedMapWidget(MapWidget):
         self.tick_phase: float = 0.0
         self.step_glide_active: bool = False
         self.step_glide_alpha: float = 1.0
+        self.step_start_phase = 0.0
         self.prev_vehicle_world_pos: dict[int, QPointF] = {}
         self.prev_vehicle_screen_pos: dict[int, QPointF] = {}
         self._last_rendered_world_pos: dict[int, QPointF] = {}
@@ -432,6 +435,8 @@ class CachedMapWidget(MapWidget):
         self._position_floating_bar()
 
     def _on_click_mode_changed(self, idx: int):
+        self.hover_road = None
+        self.hover_node = -1
         self.interaction_mode = ("call", "traffic", "close")[idx] if 0 <= idx < 3 else "call"
         self.update()
 
@@ -563,7 +568,8 @@ class CachedMapWidget(MapWidget):
             if geom is not None:
                 elapsed = toplam - kalan
                 if self.step_glide_active:
-                    phase = self.step_glide_alpha - 1 if elapsed else 0
+                    # Duraklatılmış dakikanın yalnızca kalan bölümünü oynat.
+                    phase = (self.step_glide_alpha - 1) * (1 - self.step_start_phase) if elapsed else 0
                 else:
                     phase = self.tick_phase
                 ratio = progress_ratio(toplam, kalan, vehicle.get("start_phase", 0.0),
@@ -729,17 +735,14 @@ class CachedMapWidget(MapWidget):
         text_col = QColor("#EFEAF5" if is_dark else "#362738")
 
         # Sol Alt: Tek satırlık zarif adres veya sade birim özeti
-        if 0 <= self.hover_node < len(self.nodes):
+        if self.interaction_mode != "call":
+            msg = (self.hover_road[3] or "İsimsiz yol") if self.hover_road else "Bir yol çizgisi seçin"
+        elif 0 <= self.hover_node < len(self.nodes):
             n = self.nodes[self.hover_node]
             street = n.get("name") or n.get("resolved_street") or f"Kavşak #{n['id']}"
             tip = n.get("tip", "")
             tip_badge = f" [{tip}]" if tip in ("HASTANE", "ITFAIYE", "POLIS") else ""
-            mode_hint = (
-                "Çağrı Aç"
-                if self.interaction_mode == "call"
-                else (f"{TRAFFIC_LABEL} Yoğun Trafik" if self.interaction_mode == "traffic" else "Yolu Kapat")
-            )
-            msg = f"📍 {street}{tip_badge}  ·  Kavşak #{n['id']}  ·  Sol Tık: {mode_hint}"
+            msg = f"📍 {street}{tip_badge}  ·  Kavşak #{n['id']}  ·  Sol Tık: Çağrı Aç"
         else:
             road_note = f"  ·  Kapalı/Yoğun Yol: {len(self.road_modifiers)}" if self.road_modifiers else ""
             msg = (
@@ -747,7 +750,7 @@ class CachedMapWidget(MapWidget):
                 f"{number(len(self.nodes))} Kavşak · {len(self.centers)} Birim · {number(self.zoom, 1)}x{road_note}"
             )
 
-        if self.show_graph:
+        if self.show_graph and self.interaction_mode == "call":
             msg = (f"Kavşak #{self.hover_node} · Giden yollar ve geçiş süreleri" if self.hover_node >= 0
                    else "Yön ve süre için kavşağın üzerine gelin")
         painter.setFont(QFont("Segoe UI", 8, QFont.Weight.DemiBold))
@@ -999,13 +1002,15 @@ class CachedMapWidget(MapWidget):
 
         comparison_code = self._draw_comparison(painter, ox, oy, eff_scale)
         # 6. Fare Altındaki Kavşak Halkası
-        if 0 <= self.hover_node < n:
+        if self.hover_road:
+            u, v = self.hover_road[:2]
+            color = QColor("#E11D48" if self.interaction_mode == "close" else "#F59E0B")
+            color.setAlpha(145)
+            painter.setPen(QPen(color, 6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            painter.drawLine(to_screen(u), to_screen(v))
+        elif 0 <= self.hover_node < n:
             hp = to_screen(self.hover_node)
-            hover_hex = (
-                colors["accent"]
-                if self.interaction_mode == "call"
-                else ("#F59E0B" if self.interaction_mode == "traffic" else "#E11D48")
-            )
+            hover_hex = colors["accent"]
             painter.setPen(QPen(QColor(hover_hex), 1.6, Qt.PenStyle.DashLine))
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawEllipse(hp, 10.0, 10.0)
@@ -1107,7 +1112,7 @@ class CachedMapWidget(MapWidget):
         # Çağrı katmanını kamera veya veriler değiştiğinde bir kez çiz.
         dpr = self.devicePixelRatioF()
         cluster_key = (id(self.call_records), eff_scale, ox, oy, w_bound, h_bound, self.show_calls,
-                       self.selected_call_id, self.last_clicked_node_id, self.theme, self.show_sla_rings,
+                       self.selected_call_id, self.theme, self.show_sla_rings,
                        self.show_station_labels, self.hover_node if self.hover_node in self._center_ids else -1,
                        self.floating_bar.geometry(), dpr)
         if getattr(self, "_cluster_key", None) != cluster_key:
@@ -1129,7 +1134,7 @@ class CachedMapWidget(MapWidget):
             for node_id, calls in calls_by_node.items():
                 pt = to_screen(node_id)
                 pinned = any(
-                    int(call["id"]) == self.selected_call_id or node_id == self.last_clicked_node_id
+                    int(call["id"]) == self.selected_call_id
                     for call in calls
                 )
                 if not (-50 <= pt.x() <= w_bound + 50 and -50 <= pt.y() <= h_bound + 50):
@@ -1148,10 +1153,11 @@ class CachedMapWidget(MapWidget):
                 )
                 if not (-25.0 <= pt.x() <= w_bound + 25.0 and -25.0 <= pt.y() <= h_bound + 25.0):
                     continue
-                rep = max(calls, key=lambda c: (float(c["puan"]), -int(c["id"])))
+                # Aynı kavşakta farklı hizmetler varsa seçilen çağrının rengini göster.
+                rep = max(calls, key=lambda c: (c["id"] == self.selected_call_id,
+                                                float(c["puan"]), -int(c["id"])))
                 c_color = QColor(call_palette.get(int(rep["tur"]), PASTEL_ROSE))
                 is_selected = any(int(c["id"]) == self.selected_call_id for c in calls)
-                is_clicked = any(node_id == self.last_clicked_node_id for node_id in node_ids)
 
                 # 15+ dk bekleyen atama bekleyen çağrılar için ince SLA uyarı halkası
                 has_sla_breach = self.show_sla_rings and any(
@@ -1167,7 +1173,7 @@ class CachedMapWidget(MapWidget):
                 if has_sla_breach:
                     self._sla_points.append(pt)
 
-                if is_selected or is_clicked:
+                if is_selected:
                     ring_color = QColor(c_color)
                     ring_color.setAlpha(205)
                     painter.setBrush(Qt.BrushStyle.NoBrush)
@@ -1288,6 +1294,45 @@ class CachedMapWidget(MapWidget):
         self._draw_bottom_bar_and_scale(painter, eff_scale)
         self._draw_suggestion(painter, to_screen)
 
+    def _road_at(self, pos):
+        """Görünür çizgilere uzaklığı ekran pikseli cinsinden sınırla."""
+        scale, ox, oy = self._base_transform_params()
+        x, y = (pos.x() - ox) / scale, (pos.y() - oy) / scale
+        radius = 8 / scale
+        size = self.road_cell_size
+        best, dist = None, radius * radius
+        local = self.zoom >= 1.35 or self.force_all_streets or self.show_graph
+        for i in range(math.floor((x - radius) / size), math.floor((x + radius) / size) + 1):
+            for j in range(math.floor((y - radius) / size), math.floor((y + radius) / size) + 1):
+                for segment in self.road_cells.get((i, j), ()):
+                    u, v, tier, _ = segment
+                    if (tier == "residential" and not local
+                            and not (self.show_traffic_layer and (u, v) in self.modified_segments)):
+                        continue
+                    a, b = self.world_pts[u], self.world_pts[v]
+                    dx, dy = b.x() - a.x(), b.y() - a.y()
+                    length2 = dx * dx + dy * dy
+                    if not length2:
+                        continue
+                    ax, ay = x - a.x(), y - a.y()
+                    t = min(1, max(0, (ax * dx + ay * dy) / length2))
+                    d = (ax - t * dx) ** 2 + (ay - t * dy) ** 2
+                    if d < dist:
+                        best, dist = segment, d
+        return best
+
+    def leaveEvent(self, event):
+        self.hover_road = None
+        self.hover_node = -1
+        self.update()
+        super().leaveEvent(event)
+
+    def wheelEvent(self, event):
+        super().wheelEvent(event)
+        if self.interaction_mode != "call":
+            self.hover_road = self._road_at(event.position())
+            self.update()
+
     def mousePressEvent(self, event):
         if event.button() in (Qt.MouseButton.RightButton, Qt.MouseButton.MiddleButton):
             self.act_follow.setChecked(False)
@@ -1315,10 +1360,17 @@ class CachedMapWidget(MapWidget):
             self._last_drag_pos = self._left_press
             self._left_press = None
             self.hover_node = -1
+            self.hover_road = None
             self.setCursor(Qt.CursorShape.ClosedHandCursor)
         if self._last_drag_pos is not None:
             self._pan_to(event.position())
         else:
+            if self.interaction_mode != "call":
+                road = self._road_at(event.position())
+                if road != self.hover_road:
+                    self.hover_road = road
+                    self.update()
+                return
             nearest = self._find_nearest_node(event.position())
             if nearest != self.hover_node:
                 self.hover_node = nearest
@@ -1329,9 +1381,13 @@ class CachedMapWidget(MapWidget):
             origin = self._left_press
             self._left_press = None
             if (event.position() - origin).manhattanLength() < QApplication.startDragDistance():
+                if self.interaction_mode != "call":
+                    self.hover_road = self._road_at(origin)
+                    self.road_selected.emit(*(self.hover_road[:2] if self.hover_road else (-1, -1)))
+                    self.update()
+                    return
                 best_id = self._find_nearest_node(origin)
                 if best_id != -1:
-                    self.last_clicked_node_id = best_id
                     self.node_selected.emit(best_id)
                     self.update()
                 return

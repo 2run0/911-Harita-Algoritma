@@ -364,7 +364,7 @@ class SimulationEngine:
         self._all_dist_cache.clear()
         self._components = None
         for cid in self._blocked_calls:
-            self._dispatch_reasons.pop(cid, None)
+            self._dispatch_reasons[cid] = "Yol durumu değişti. Sonraki turda rota yeniden kontrol edilecek."
         self._blocked_calls.clear()
 
     @timed_input
@@ -459,13 +459,12 @@ class SimulationEngine:
 
     @timed_input
     def clear_road_modifiers(self, phase=0.0) -> int:
-        """Tüm trafik yoğunluklarını, yol kapanmalarını ve afet bölgelerini temizler."""
+        """Yol kısıtlarını temizler. Afet bölgesi senaryo değişene kadar korunur."""
         affected = list(self.road_modifiers)
         count = len(affected)
         if self.csr_graph is not None:
             self.csr_graph.reset_all_edges()
         self.road_modifiers.clear()
-        self.active_zones.clear()
         self._invalidate_routes()
         self.reroute_affected_vehicles(affected, phase)
         return count

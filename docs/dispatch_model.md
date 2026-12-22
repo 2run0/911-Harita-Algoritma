@@ -10,7 +10,13 @@ Kritik çağrılar (öncelik 5) açık rota varsa ilk dakikadan itibaren süre s
 
 ## Haritadan yol seçimi
 
-Elle kapatma ve yoğunluk işlemleri aynı seçim kuralını kullanır. Kavşağın cadde adı, grafın yönlü bağlantılarındaki adlarla karşılaştırılır. Önce çıkışlar, ardından tek yönlü bir yolun sonundaki girişler değerlendirilir. Aynı adlı en fazla dört parça seçilir. Her parçanın gerçek yönü korunur. Karşı yöndeki bağlantı ancak aynı caddeye aitse değişir. Paralel kenarlarda en düşük maliyetli kayıt ve onun adı kullanılır.
+**Yolu Kapat** ve **Yoğun Trafik** modlarında imlece en yakın görünür yol parçası vurgulanır. Tıklama en fazla 8 piksel uzaktaki tek parçayı etkiler. Çift yönlü yolun iki yönü birlikte değişir. Yoğun trafik kapalı yolu açmaz. Hesaplama sürüyorsa işlem adım sonunda uygulanır.
+
+Senaryo değiştiğinde kapalı yollar korunur. Afet senaryosu çağrıları, afet bölgesini ve yoğun trafiği yükler. **Yolları Aç** kısıtları kaldırır. **Sıfırla** yeni bir operasyon başlatır. Bağımsız A/B analizinde iki yöntem de aynı hazır afet kapanmalarıyla çalışır.
+
+## Kavşak numarasıyla koridor seçimi
+
+Simülasyon motorunda kavşak numarasıyla da koridor seçilebilir. Kavşağın cadde adı, grafın yönlü bağlantılarındaki adlarla karşılaştırılır. Önce çıkışlar, ardından tek yönlü bir yolun sonundaki girişler değerlendirilir. Aynı adlı en fazla dört parça seçilir. Her parçanın gerçek yönü korunur. Karşı yöndeki bağlantı ancak aynı caddeye aitse değişir. Paralel kenarlarda en düşük maliyetli kayıt ve onun adı kullanılır.
 
 Kavşağın adı yoksa tek bir belirgin cadde varsa o seçilir. Birden çok olası cadde varsa seçim yapılmaz. Tüm bağlantılar isimsizse yalnız ilk uygun parça değiştirilir. Seçim istasyon düğümüne doğru ilerlemez. Uygun parça bulunamazsa kullanıcı bilgilendirilir ve tekrar oynatma kaydı değişmez. Operasyon kaydındaki sayı fiziksel parçaları ifade eder. İki yönü değişen bir parça bir kez sayılır.
 
