@@ -58,7 +58,7 @@ def ihbar_uret(n: int, seed: int = TOHUM) -> list[dict]:
     return [
         {
             "id": i,
-            "node_id": rng.randrange(1_552),
+            "node_id": rng.randrange(42_325),
             "tur": rng.randrange(3),
             "oncelik": rng.randrange(1, 6),
             "gelis_tick": rng.randrange(0, 1_000),

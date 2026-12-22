@@ -12,6 +12,7 @@ import unittest
 from pathlib import Path
 
 from python_app.simulation import (
+    DEFAULT_MAP,
     DONUSTE,
     GECISLER,
     MUDAHALEDE,
@@ -30,6 +31,7 @@ MAX_TICKS = 600
 def run_scenario(dispatch_algo: str = "greedy", sort_algo: str = "merge", route_algo: str = "astar"):
     """Yoğun başlangıç + periyodik yeni ihbarlar; kuyruk eriyene kadar (en az 60 tick) koşar."""
     engine = SimulationEngine(
+        map_path=MAP_PATH,
         dispatch_algo=dispatch_algo,
         sort_algo=sort_algo,
         route_algo=route_algo,
@@ -77,9 +79,20 @@ def check_invariants(engine: SimulationEngine) -> list[str]:
 
 
 class SimulationSetupTests(unittest.TestCase):
+    def test_default_map_is_ankara_merkez(self):
+        self.assertEqual(DEFAULT_MAP.name, "ankara_merkez.json.gz")
+        engine = SimulationEngine(vehicles_per_station=3)
+        self.assertEqual(engine.map_path.resolve(), DEFAULT_MAP.resolve())
+        self.assertEqual(engine.node_count, 42_325)
+        self.assertEqual(len(engine.edges), 75_324)
+        self.assertEqual(len(engine.stations[0]), 8)
+        self.assertEqual(len(engine.stations[1]), 7)
+        self.assertEqual(len(engine.stations[2]), 8)
+        self.assertEqual(len(engine.vehicles), 23 * 3)
+
     def test_map_and_fleet_loaded_dynamically(self):
         data = load_map(MAP_PATH)
-        engine = SimulationEngine(vehicles_per_station=3)
+        engine = SimulationEngine(map_path=MAP_PATH, vehicles_per_station=3)
         self.assertEqual(engine.node_count, len(data["nodes"]))
         expected = {0: "HASTANE", 1: "ITFAIYE", 2: "POLIS"}
         for tur, tip in expected.items():
@@ -164,6 +177,57 @@ class SimulationSetupTests(unittest.TestCase):
         code = "import sys, python_app.simulation; print('PyQt6' in sys.modules)"
         result = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True, check=True)
         self.assertEqual(result.stdout.strip(), "False")
+
+    def test_dynamic_road_closure_triggers_live_rerouting(self):
+        engine = SimulationEngine(map_path=MAP_PATH, vehicles_per_station=1, route_algo="astar")
+        target = 1034
+        engine.add_call(target, 0, 5)
+        engine.tick()
+        vehicle = next(v for v in engine.vehicles if v.durum == YOLDA)
+        self.assertGreaterEqual(len(vehicle.route_nodes), 4)
+
+        # Aracın önündeki kenarı kapat -> canlı re-routing tetiklenmeli ve kapalı kenardan kaçınmalı
+        blocked_u, blocked_v = vehicle.route_nodes[1], vehicle.route_nodes[2]
+        rerouted = engine.set_road_state(blocked_u, blocked_v, 0.0, bidirectional=True, reroute_active=True)
+        self.assertEqual(len(rerouted), 1)
+        self.assertEqual(rerouted[0]["arac_id"], vehicle.id)
+        new_segments = set(zip(vehicle.route_nodes, vehicle.route_nodes[1:]))
+        self.assertNotIn((blocked_u, blocked_v), new_segments)
+        self.assertNotIn((blocked_v, blocked_u), new_segments)
+
+        # Simülasyon tam döngüyü hatasız tamamlamalı
+        for _ in range(120):
+            engine.tick()
+            self.assertEqual(check_invariants(engine), [])
+            if engine.is_idle():
+                break
+        self.assertTrue(engine.is_idle())
+        self.assertEqual(len(engine.completed), 1)
+
+    def test_disaster_scenarios_and_ab_comparison(self):
+        from python_app.scenarios import apply_scenario_to_engine, run_crisis_ab_comparison
+
+        data = load_map(MAP_PATH)
+        engine = SimulationEngine(map_data=data, vehicles_per_station=2)
+        outcome = apply_scenario_to_engine(engine, "deprem_merkez", seed=2026)
+        self.assertGreater(len(outcome["added_calls"]), 20)
+        self.assertEqual(len(engine.active_zones), 1)
+        self.assertGreater(len(engine.road_modifiers), 0)
+        engine.tick()
+        self.assertEqual(check_invariants(engine), [])
+
+        report = run_crisis_ab_comparison(
+            map_data=data,
+            scenario_key="zincirleme_kaza",
+            max_ticks=35,
+            vehicles_per_station=1,
+            budget_per_vehicle=12,
+            seed=2026,
+        )
+        ra, rb = report["run_a"], report["run_b"]
+        self.assertGreater(ra["atanan"], 0)
+        self.assertGreater(rb["atanan"], 0)
+        self.assertLessEqual(rb["toplam_taranan_dugum"], ra["toplam_taranan_dugum"])
 
 
 class SimulationScenarioTests(unittest.TestCase):

@@ -33,6 +33,26 @@ def main() -> int:
         return 1
 
     output = output_path()
+    # Windows'ta açık bir uygulama engine.dll'i tutuyorsa doğrudan üzerine yazmak yerine yeniden adlandır
+    for stale in C_CORE.glob("*.bak*"):
+        try:
+            stale.unlink()
+        except OSError:
+            pass
+    if output.exists():
+        try:
+            output.unlink()
+        except PermissionError:
+            for idx in range(1, 10):
+                backup = C_CORE / f"{output.name}.bak{idx}"
+                try:
+                    if backup.exists():
+                        backup.unlink()
+                    output.rename(backup)
+                    break
+                except OSError:
+                    continue
+
     command = [compiler, "-O2", "-Wall", "-Wextra", "-std=c11", "-shared"]
     if platform.system() != "Windows":
         command.append("-fPIC")

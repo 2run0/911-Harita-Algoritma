@@ -34,6 +34,7 @@ from python_app.c_bridge import (
     CSRGraph,
     astar_csr,
     compute_scores,
+    dijkstra_all_csr,
     dijkstra_csr,
     greedy_assign,
     heap_sort,
@@ -130,6 +131,8 @@ class SimulationEngine:
         road_factor: float = 1.3,
         stations: Mapping[int, Iterable[int]] | None = None,
         seed: int = 42,
+        map_data: Mapping | None = None,
+        csr_graph: CSRGraph | None = None,
     ):
         if vehicles_per_station < 0:
             raise ValueError("vehicles_per_station negatif olamaz.")
@@ -139,21 +142,29 @@ class SimulationEngine:
             raise ValueError("speed_kmh ve road_factor pozitif olmalı.")
 
         self.map_path = Path(map_path) if map_path is not None else DEFAULT_MAP
-        data = load_map(self.map_path)
+        data = dict(map_data) if map_data is not None else load_map(self.map_path)
+        if "nodes" not in data or not data["nodes"]:
+            raise ValueError(f"Harita verisinde düğüm bulunamadı: {self.map_path}")
         self.nodes: list[dict] = data["nodes"]
         self.edges: list[dict] = data.get("edges", [])
         self._coords: dict[int, tuple[float, float]] = {
             int(n["id"]): (float(n["lat"]), float(n["lon"])) for n in self.nodes
         }
         self._node_ids = list(self._coords)
-        self.csr_graph: CSRGraph | None = (
-            CSRGraph(self.nodes, self.edges, weight_mode="time_min", undirected=True)
-            if self.edges
-            else None
-        )
+        if csr_graph is not None:
+            self.csr_graph: CSRGraph | None = csr_graph
+        else:
+            self.csr_graph = (
+                CSRGraph(self.nodes, self.edges, weight_mode="time_min", undirected=True)
+                if self.edges
+                else None
+            )
 
         self._custom_travel_time_fn: TravelTimeFn | None = travel_time_fn
         self._route_cache: dict[tuple[str, int, int], tuple[int, list[int], list[int]]] = {}
+        self._all_dist_cache: dict[int, list[float]] = {}
+        self.road_modifiers: dict[tuple[int, int], float] = {}
+        self.active_zones: list[dict] = []
 
         self.set_dispatch_algo(dispatch_algo if dispatch_algo is not None else algorithm)
         self.set_sort_algo(sort_algo if sort_algo is not None else sort_algorithm)
@@ -191,6 +202,8 @@ class SimulationEngine:
             "toplam_rota_ms": 0.0,
             "son_rota_ms": 0.0,
             "toplam_taranan_dugum": 0,
+            "toplam_sort_ms": 0.0,
+            "yeniden_rotalama": 0,
         }
         self._wait_times: list[int] = []
         self._response_times: list[int] = []
@@ -236,6 +249,148 @@ class SimulationEngine:
         """Özel süre fonksiyonu bağlar; None verilirse C CSR rota motoruna döner."""
         self._custom_travel_time_fn = fn
         self._route_cache.clear()
+        self._all_dist_cache.clear()
+
+    # ------------------------------------------------------------------ dinamik trafik & canlı re-routing
+    def set_road_state(
+        self,
+        u: int,
+        v: int,
+        multiplier: float,
+        bidirectional: bool = True,
+        reroute_active: bool = True,
+    ) -> list[dict]:
+        """Kenar ağırlığını O(1) günceller (0=kapalı, >1=yoğun trafik, 1=normal) ve yoldaki araçları yeniden rotalar."""
+        if self.csr_graph is None:
+            return []
+        updated_pairs = self.csr_graph.set_edge_multiplier(u, v, multiplier, bidirectional=bidirectional)
+        if not updated_pairs:
+            return []
+        mult = float(multiplier)
+        for pair in updated_pairs:
+            if abs(mult - 1.0) <= 1e-9:
+                self.road_modifiers.pop(pair, None)
+            else:
+                self.road_modifiers[pair] = 0.0 if mult <= 0.0 else mult
+        self._route_cache.clear()
+        self._all_dist_cache.clear()
+        if reroute_active:
+            return self.reroute_affected_vehicles(updated_pairs)
+        return []
+
+    def apply_corridor_modifier(
+        self,
+        anchor_node_id: int,
+        multiplier: float,
+        max_segments: int = 4,
+    ) -> tuple[list[tuple[int, int]], list[dict]]:
+        """Tıklanan kavşaktan geçen ana yol koridorunu (en fazla max_segments parça) kapatır veya yoğunlaştırır."""
+        self._check_node(anchor_node_id)
+        if self.csr_graph is None:
+            return [], []
+
+        # İstasyon düğümünün tam üstünü tamamen kilitlememek için komşuları seç
+        station_nodes = {nid for nids in self.stations.values() for nid in nids}
+        anchor_street = str(self.nodes[anchor_node_id].get("street", "")).strip()
+
+        chosen_pairs: list[tuple[int, int]] = []
+        visited_nodes = {anchor_node_id}
+        curr = anchor_node_id
+
+        for _ in range(max(1, int(max_segments))):
+            neighbors = [
+                nb for nb in self.csr_graph.neighbors_of(curr)
+                if nb not in visited_nodes and nb not in station_nodes
+            ]
+            if not neighbors:
+                break
+            # Varsa aynı cadde adını taşıyan komşuyu tercih et
+            best_nb = neighbors[0]
+            if anchor_street:
+                for nb in neighbors:
+                    if str(self.nodes[nb].get("street", "")).strip() == anchor_street:
+                        best_nb = nb
+                        break
+            chosen_pairs.append((curr, best_nb))
+            visited_nodes.add(best_nb)
+            curr = best_nb
+
+        all_updated: list[tuple[int, int]] = []
+        for a, b in chosen_pairs:
+            updated = self.csr_graph.set_edge_multiplier(a, b, multiplier, bidirectional=True)
+            mult = float(multiplier)
+            for pair in updated:
+                if abs(mult - 1.0) <= 1e-9:
+                    self.road_modifiers.pop(pair, None)
+                else:
+                    self.road_modifiers[pair] = 0.0 if mult <= 0.0 else mult
+            all_updated.extend(updated)
+
+        if not all_updated:
+            return [], []
+        self._route_cache.clear()
+        self._all_dist_cache.clear()
+        rerouted = self.reroute_affected_vehicles(all_updated)
+        return chosen_pairs, rerouted
+
+    def clear_road_modifiers(self) -> int:
+        """Tüm trafik yoğunluklarını, yol kapanmalarını ve afet bölgelerini temizler."""
+        count = len(self.road_modifiers)
+        if self.csr_graph is not None:
+            self.csr_graph.reset_all_edges()
+        self.road_modifiers.clear()
+        self.active_zones.clear()
+        self._route_cache.clear()
+        self._all_dist_cache.clear()
+        return count
+
+    def reroute_affected_vehicles(self, affected_edges: Iterable[tuple[int, int]]) -> list[dict]:
+        """Kalan rotası etkilenen kenarlardan geçen hareket halindeki araçlara C motoruyla canlı yeni rota çizer."""
+        affected_set = {(int(a), int(b)) for a, b in affected_edges}
+        if not affected_set:
+            return []
+
+        rerouted_records: list[dict] = []
+        for vehicle in self.vehicles:
+            if vehicle.durum not in (YOLDA, DONUSTE) or vehicle.hedef_node_id is None:
+                continue
+            if len(vehicle.route_nodes) < 2:
+                continue
+
+            self._update_vehicle_position_on_route(vehicle)
+            try:
+                cur_idx = vehicle.route_nodes.index(vehicle.mevcut_node_id)
+            except ValueError:
+                cur_idx = 0
+
+            remaining = vehicle.route_nodes[cur_idx:]
+            if len(remaining) < 2:
+                continue
+            touches_affected = any((a, b) in affected_set for a, b in zip(remaining, remaining[1:]))
+            if not touches_affected:
+                continue
+
+            old_remaining_min = vehicle.kalan_sure
+            new_duration, new_route, new_visited = self.compute_route(
+                vehicle.mevcut_node_id, vehicle.hedef_node_id
+            )
+            vehicle.route_nodes = list(new_route)
+            vehicle.visited_nodes = list(new_visited)
+            vehicle.kalan_sure = vehicle.toplam_sure = max(1, int(new_duration))
+            self._stats["yeniden_rotalama"] += 1
+
+            rec = {
+                "tick": self.now,
+                "arac_id": vehicle.id,
+                "durum": vehicle.durum,
+                "ihbar_id": vehicle.atanan_ihbar_id,
+                "kaynak_node": vehicle.mevcut_node_id,
+                "hedef_node": vehicle.hedef_node_id,
+                "eski_kalan_dk": old_remaining_min,
+                "yeni_kalan_dk": vehicle.kalan_sure,
+            }
+            rerouted_records.append(rec)
+        return rerouted_records
 
     def _resolve_stations(self, stations) -> dict[int, list[int]]:
         if stations is not None:
@@ -305,6 +460,24 @@ class SimulationEngine:
         """İki düğüm arasındaki tam sayı ulaşım süresi (en az 1 dakika)."""
         minutes, _, _ = self.compute_route(src, dst)
         return minutes
+
+    def _fast_travel_time_from_bulk(self, src: int, dst: int) -> int:
+        """Çoklu kriz çağrılarında tek kaynaktan tümüne C Dijkstra önbelleğiyle O(1) maliyet okur."""
+        if src == dst:
+            return 1
+        if self._custom_travel_time_fn is not None or self.csr_graph is None:
+            return self.travel_time(src, dst)
+        dist_arr = self._all_dist_cache.get(src)
+        if dist_arr is None:
+            start = time.perf_counter()
+            dist_arr, _ = dijkstra_all_csr(self.csr_graph, src)
+            elapsed_ms = (time.perf_counter() - start) * 1000.0
+            self._stats["toplam_rota_ms"] += elapsed_ms
+            self._all_dist_cache[src] = dist_arr
+        cost_min = dist_arr[dst]
+        if cost_min < 0.0:
+            return self.haversine_travel_time(src, dst)
+        return max(1, int(math.ceil(cost_min)))
 
     @staticmethod
     def default_service_time(call: Mapping) -> int:
@@ -420,8 +593,10 @@ class SimulationEngine:
     def _prioritize(self) -> None:
         if not self.pending:
             return
+        start = time.perf_counter()
         scored = compute_scores(self.pending, self.now, self.w_oncelik, self.w_bekleme)
         self.pending = SORT_ALGORITHMS[self.sort_algo](scored)
+        self._stats["toplam_sort_ms"] += (time.perf_counter() - start) * 1000.0
 
     def _dispatch(self) -> None:
         """Her tür için müsait araç bütçesiyle seçim yapar ve araç atar."""
@@ -432,7 +607,14 @@ class SimulationEngine:
             candidates = [c for c in self.pending if c["tur"] == tur]
             if not available or not candidates:
                 continue
-            costs = [min(self.travel_time(v.mevcut_node_id, c["node_id"]) for v in available) for c in candidates]
+            unique_srcs = {v.mevcut_node_id for v in available}
+            use_bulk = (
+                self._custom_travel_time_fn is None
+                and self.csr_graph is not None
+                and len(candidates) * len(unique_srcs) >= 16
+            )
+            cost_fn = self._fast_travel_time_from_bulk if use_bulk else self.travel_time
+            costs = [min(cost_fn(src, c["node_id"]) for src in unique_srcs) for c in candidates]
             capacity = len(available) * self.budget_per_vehicle
 
             start = time.perf_counter()
@@ -445,7 +627,7 @@ class SimulationEngine:
             chosen = [c for c, flag in zip(candidates, selected) if flag]
             self._stats["secilip_arac_bulamayan"] += max(0, len(chosen) - len(available))
             for call in chosen[: len(available)]:
-                vehicle = min(available, key=lambda v: (self.travel_time(v.mevcut_node_id, call["node_id"]), v.id))
+                vehicle = min(available, key=lambda v: (cost_fn(v.mevcut_node_id, call["node_id"]), v.id))
                 available.remove(vehicle)
                 self._assign(vehicle, call)
                 assigned_ids.add(call["id"])
@@ -528,5 +710,11 @@ class SimulationEngine:
                 }
                 for record in self._active.values()
             ],
+            "yol_durumlari": [
+                {"u": u, "v": v, "carpan": mult}
+                for (u, v), mult in self.road_modifiers.items()
+                if u < v or (v, u) not in self.road_modifiers
+            ],
+            "afet_bolgeleri": [dict(z) for z in self.active_zones],
             "istatistikler": self.get_stats(),
         }

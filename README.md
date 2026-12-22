@@ -28,15 +28,14 @@ Python 3.10 veya üstü gerekir. Tam komuta merkezi için PyQt6, matplotlib ve G
 # Python bağımlılıkları
 python -m pip install PyQt6 matplotlib
 
-# Varsayılan uygulama: yüksek ayrıntılı Merkez Ankara haritası
-python python_app/map_viewer.py
-
-# Tam komuta merkezi ve C algoritmaları
+# C motorunu derle (ilk kurulumda)
 python python_app/build_engine.py
+
+# Tek komutla Merkez Ankara Haritası + 112 Sağ Komuta Panelini başlat
 python python_app/control_panel.py
 ```
 
-Windows'ta `baslat.bat` veya `baslat_komuta_merkezi.bat`, büyük Ankara haritasını ve algoritma panelini aynı pencerede açar. Yalnız haritayı çalıştırmak için `python python_app/map_viewer.py` kullanılır. Harita verisi `data/ankara_merkez.json.gz` dosyasından yüklenir.
+Windows'ta `baslat.bat` betiği de doğrudan C algoritmalarını ve tam Merkez Ankara haritasını içeren komuta merkezini (`python_app/control_panel.py`) açar. Varsayılan harita verisi `data/ankara_merkez.json.gz` dosyasından yüklenir.
 
 ## Test ve benchmark
 

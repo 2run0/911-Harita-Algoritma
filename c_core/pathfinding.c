@@ -28,6 +28,7 @@ static double pf_now_ms(void) {
 
 #define EARTH_RADIUS_M 6371000.0
 #define DEG_TO_RAD 0.017453292519943295769236907684886
+#define PF_CLOSED_WEIGHT 1e8
 
 typedef struct {
     int32_t node;
@@ -215,6 +216,9 @@ static double search_csr(const int32_t *row_ptr, const int32_t *col_idx,
                 found = -1;
                 break;
             }
+            if (weight >= PF_CLOSED_WEIGHT) {
+                continue; /* kapalı yol kenarı */
+            }
             double cand_g = dist[u] + weight;
             if (cand_g < dist[v]) {
                 dist[v] = cand_g;
@@ -305,4 +309,82 @@ EXPORT double bench_pathfinding(int32_t algo, const int32_t *row_ptr,
     if (peak_mem_bytes != NULL) *peak_mem_bytes = peak;
     if (visited_count_out != NULL) *visited_count_out = last_visited;
     return total_ms / (double)repeats;
+}
+
+EXPORT int32_t dijkstra_all_csr(const int32_t *row_ptr, const int32_t *col_idx,
+                                const double *w, int32_t n, int32_t src,
+                                double *dist_out, int32_t *visited_count_out) {
+    if (visited_count_out != NULL) *visited_count_out = 0;
+    if (n <= 0 || row_ptr == NULL || dist_out == NULL || src < 0 || src >= n)
+        return -1;
+    int32_t m = row_ptr[n];
+    if (row_ptr[0] != 0 || m < 0) return -1;
+    if (m > 0 && (col_idx == NULL || w == NULL)) return -1;
+
+    size_t vn = (size_t)n;
+    uint8_t *closed = (uint8_t *)calloc(vn, sizeof(uint8_t));
+    HeapItem *heap_items = (HeapItem *)malloc(vn * sizeof(HeapItem));
+    int32_t *heap_pos = (int32_t *)malloc(vn * sizeof(int32_t));
+    if (closed == NULL || heap_items == NULL || heap_pos == NULL) {
+        free(closed);
+        free(heap_items);
+        free(heap_pos);
+        return -1;
+    }
+
+    for (int32_t i = 0; i < n; ++i) {
+        dist_out[i] = DBL_MAX;
+        heap_pos[i] = -1;
+    }
+
+    MinHeap heap = {heap_items, heap_pos, 0};
+    dist_out[src] = 0.0;
+    heap_push_or_decrease(&heap, src, 0.0);
+
+    int32_t visited = 0;
+    int32_t status = 0;
+
+    while (heap.size > 0) {
+        HeapItem cur = heap_pop(&heap);
+        int32_t u = cur.node;
+        if (!closed[u]) {
+            closed[u] = 1;
+            visited++;
+        }
+        int32_t edge_start = row_ptr[u];
+        int32_t edge_end = row_ptr[u + 1];
+        if (edge_start < 0 || edge_end < edge_start || edge_end > m) {
+            status = -1;
+            break;
+        }
+        for (int32_t e = edge_start; e < edge_end; ++e) {
+            int32_t v = col_idx[e];
+            double weight = w[e];
+            if (v < 0 || v >= n || weight < 0.0) {
+                status = -1;
+                break;
+            }
+            if (weight >= PF_CLOSED_WEIGHT) {
+                continue;
+            }
+            double cand_g = dist_out[u] + weight;
+            if (cand_g < dist_out[v]) {
+                dist_out[v] = cand_g;
+                heap_push_or_decrease(&heap, v, cand_g);
+            }
+        }
+        if (status < 0) break;
+    }
+
+    for (int32_t i = 0; i < n; ++i) {
+        if (dist_out[i] >= DBL_MAX * 0.5) {
+            dist_out[i] = -1.0;
+        }
+    }
+
+    if (visited_count_out != NULL) *visited_count_out = visited;
+    free(closed);
+    free(heap_items);
+    free(heap_pos);
+    return status;
 }

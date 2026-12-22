@@ -67,6 +67,13 @@ EXPORT double bench_pathfinding(int32_t algo, const int32_t *row_ptr,
                                 int32_t src, int32_t dst, int32_t repeats,
                                 uint64_t *peak_mem_bytes,
                                 int32_t *visited_count_out);
+/* Tek kaynaktan tüm düğümlere en kısa yol (kriz anı çoklu çağrı maliyet matrisi için).
+ * dist_out: n elemanlık çıktı dizisi; ulaşılamayan düğümler -1.0 olur.
+ * Başarıda 0, geçersiz girdi veya bellek hatasında -1 döner.
+ */
+EXPORT int32_t dijkstra_all_csr(const int32_t *row_ptr, const int32_t *col_idx,
+                                const double *w, int32_t n, int32_t src,
+                                double *dist_out, int32_t *visited_count_out);
 
 /* Üye 2 — dispatch.c
  * Ortak sözleşme (0/1 Knapsack modeli):
@@ -90,6 +97,23 @@ EXPORT double knapsack_assign(const Call *calls, const int32_t *costs, int32_t n
                               int32_t capacity, int32_t *selected_out);
 EXPORT double bench_dispatch(int32_t algo, const Call *calls, const int32_t *costs,
                              int32_t n, int32_t capacity, int32_t repeats);
+
+/* Arama Algoritması Çifti — searching.c
+ * linear_search_call_by_id: Sırasız dizide O(n) doğrusal arama, O(1) ek bellek.
+ * sort_calls_by_id        : ID'ye göre artan yerinde O(n log n) sıralama, O(1) ek bellek.
+ * binary_search_call_by_id: ID-sıralı dizide O(log n) ikili arama, O(1) ek bellek.
+ * bench_search            : algo 0=Linear, 1=Binary (sıralı), 2=Sort+Binary;
+ *                           q_count sorgu paketinin repeats tekrar ortalaması (ms).
+ */
+EXPORT int32_t linear_search_call_by_id(const Call *arr, int32_t n,
+                                        int32_t target_id, int32_t *steps_out);
+EXPORT void sort_calls_by_id(Call *arr, int32_t n);
+EXPORT int32_t is_sorted_calls_by_id(const Call *arr, int32_t n);
+EXPORT int32_t binary_search_call_by_id(const Call *sorted_arr, int32_t n,
+                                        int32_t target_id, int32_t *steps_out);
+EXPORT double bench_search(int32_t algo, const Call *arr, int32_t n,
+                           const int32_t *query_ids, int32_t q_count,
+                           int32_t repeats, uint64_t *total_steps_out);
 
 #ifdef __cplusplus
 }
