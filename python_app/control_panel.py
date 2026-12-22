@@ -99,12 +99,11 @@ from python_app.c_bridge import (
 from python_app import experiment_inputs as experiments
 from python_app.map_viewer import MapWidget, load_map_json
 from python_app.scenarios import AB_MODES, SCENARIO_CATALOG, apply_scenario_to_engine, run_crisis_ab_comparison
-from python_app.simulation import progress_ratio, route_position, DONUSTE, MUDAHALEDE, MUSAIT, YOLDA, SLA_THRESHOLD_MIN, SimulationEngine
+from python_app.simulation import progress_ratio, route_position, DONUSTE, MUDAHALEDE, MUSAIT, YOLDA, SLA_THRESHOLD_MIN, MAX_CALL_COUNT, SimulationEngine
 
 BOYUTLAR_BENCHMARK = [100, 1_000, 5_000, 10_000, 50_000]
 BOYUTLAR_DISPATCH = [20, 50, 100, 250, 500, 1_000]
 DEFAULT_SEED = 42
-MAX_CALL_COUNT = 50_000
 ANIM_INTERVAL_MS = 33  # ~30 FPS akıcı ekip hareketi
 STEP_GLIDE_MS = 360    # Tek adım ilerlemede yumuşak geçiş süresi
 DEFAULT_MAP_PATH = ROOT / "data" / "ankara_merkez.json.gz"
@@ -429,8 +428,12 @@ class BenchmarkWorker(QThread):
     def _run_dispatch_suite(self) -> dict:
         g_ms_list, d_ms_list = [], []
         gaps = []
+        label, generate = {
+            "random": ("Rastgele", experiments.generate_random_scenario),
+            "trap": ("Greedy tuzağı", experiments.generate_greedy_trap_scenario),
+        }[self.distribution]
         for idx, n in enumerate(BOYUTLAR_DISPATCH, start=1):
-            calls, costs, cap = experiments.generate_greedy_trap_scenario(n, 2026 + n)
+            calls, costs, cap = generate(n, 2026 + n)
             reps = experiments.dispatch_repeats(n)
             g_val, _ = greedy_assign(calls, costs, cap)
             d_val, _ = knapsack_assign(calls, costs, cap)
@@ -439,8 +442,10 @@ class BenchmarkWorker(QThread):
             d_ms_list.append(experiments.measure(bench_dispatch, KNAPSACK_DP, calls, costs, cap, repeats=reps)[0])
             gaps.append(gap)
             self.progress.emit(int(idx * 100 / len(BOYUTLAR_DISPATCH)))
+        peak = gaps.index(max(gaps))
         return {
             "suite": "dispatch",
+            "distribution": label,
             "xs": list(BOYUTLAR_DISPATCH),
             "series_a": g_ms_list,
             "series_b": d_ms_list,
@@ -448,8 +453,9 @@ class BenchmarkWorker(QThread):
             "label_a": "Greedy — O(n log n)",
             "label_b": "0/1 Knapsack DP — O(n·W)",
             "summary": (
-                f"n=1.000 eşzamanlı çağrı · Greedy: {g_ms_list[-1]:.3f} ms  │  "
-                f"0/1 Knapsack DP: {d_ms_list[-1]:.3f} ms (Optimal kazanç farkı: %{max(gaps):.1f}'e kadar)"
+                f"{label} · 1.000 çağrı · Greedy {g_ms_list[-1]:.3f} ms · DP {d_ms_list[-1]:.3f} ms\n"
+                f"1.000 çağrıda fark %{gaps[-1]:.2f} · En yüksek fark %{gaps[peak]:.2f} "
+                f"({BOYUTLAR_DISPATCH[peak]} çağrı)"
             ),
         }
 
@@ -2155,6 +2161,13 @@ class ControlPanel(QWidget):
         self.bench_suite_combo.currentIndexChanged.connect(
             lambda _: self.distribution_combo.setVisible(self.bench_suite_combo.currentData() == "sort"))
         b_ctrl.addWidget(self.distribution_combo, 2)
+        self.dispatch_data = QComboBox()
+        self.dispatch_data.addItem("Greedy tuzağı", "trap")
+        self.dispatch_data.addItem("Rastgele", "random")
+        self.dispatch_data.hide()
+        self.bench_suite_combo.currentIndexChanged.connect(
+            lambda _: self.dispatch_data.setVisible(self.bench_suite_combo.currentData() == "dispatch"))
+        b_ctrl.addWidget(self.dispatch_data, 2)
         b_ctrl.addWidget(self.bench_button, 2)
         bench_v.addLayout(b_ctrl)
 
@@ -2570,6 +2583,14 @@ class ControlPanel(QWidget):
             page("Kriz", "Kayıtlı sonuçlar · 10 tohum × 60 sanal dakika · Ortalama ± standart sapma",
                  ["Senaryo", "Deney", "Yöntem", "Biten", "Biten puan", "Kritik bekleyen",
                   "Varış (dk)", "Süre (ms)"], rows)
+            waits = [[short_names[r["senaryo"]], "Heap" if r["grup"] == "A" else "Merge",
+                      spread(r, "gozlenen_bekleme_dk"), spread(r, "en_uzun_bekleme_dk"),
+                      spread(r, "geciken"), spread(r, "sira_ihlali")]
+                     for r in crisis if r["degisken"] == "Sıralama"]
+            page("Bekleme", "10 koşu · Atanmayanlar son dakikaya kadar sayılır. "
+                 "İhlal, eşit puanda daha yeni çağrının öne geçtiği komşu çifttir. Her adımda sayılır.",
+                 ["Senaryo", "Yöntem", "Ortalama (dk)", "En uzun (dk)", "≥15 dk (çağrı)",
+                  "Sıra ihlali"], waits)
             names = {"greedy": "Greedy", "knapsack": "Knapsack", "exact": "Kesin"}
             rows = [[r["n"], names[r["yontem"]], f'{r["optimum"]}/{r["tekrar"]}',
                      r["kritik_kayip"], spread(r, "puan", 0),
@@ -2621,11 +2642,13 @@ class ControlPanel(QWidget):
         rows = stats["method_metrics"]
         dialog.setWindowTitle("Algoritma ölçümleri · Mevcut operasyon")
         layout = QVBoxLayout(dialog)
-        layout.addWidget(QLabel(f"Simülasyon adımları toplamı {stats['toplam_adim_ms']:.2f} ms"
-                                f"   ·   Son adım {stats['son_adim_ms']:.2f} ms"))
-        table = QTableWidget(len(rows), 6)
+        layout.addWidget(QLabel(f"Motor toplamı {stats['toplam_motor_ms']:.3f} ms"
+                                f"   ·   Girdiler {stats['toplam_girdi_ms']:.3f} ms"
+                                f"   ·   Adımlar {stats['toplam_adim_ms']:.3f} ms"
+                                f"   ·   Son adım {stats['son_adim_ms']:.3f} ms"))
+        table = QTableWidget(len(rows), 7)
         table.verticalHeader().hide()
-        table.setHorizontalHeaderLabels(["Yöntem", "İşlem", "Hesap", "Önbellek", "Kavşak", "Süre (ms)"])
+        table.setHorizontalHeaderLabels(["Kapsam", "Yöntem", "İşlem", "Hesap", "Önbellek", "Kavşak", "Süre (ms)"])
         table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         methods = {"astar": "A*", "dijkstra": "Dijkstra", "knapsack": "Knapsack DP", "exact": "Kesin",
                    "greedy": "Greedy", "merge": "Merge Sort", "heap": "Heap Sort"}
@@ -2636,13 +2659,14 @@ class ControlPanel(QWidget):
                     "reroute": "Yeniden rota", "sort": "Sıralama", "dispatch": "Seçim"}
         for i, row in enumerate(rows):
             route = row["purpose"] in self.engine.route_metrics
-            values = [methods[row["method"]], purposes[row["purpose"]], row["runs"],
+            scope = "Adım" if row["scope"] == "step" else "Girdi"
+            values = [scope, methods[row["method"]], purposes[row["purpose"]], row["runs"],
                       row["hits"] if route else "—", row["nodes"] if route else "—", f"{row['ms']:.3f}"]
             for j, val in enumerate(values):
                 table.setItem(i, j, QTableWidgetItem(str(val)))
         table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         layout.addWidget(table)
-        dialog.resize(820, 400)
+        dialog.resize(980, 460)
         dialog.exec()
 
     def export_chart(self):
@@ -2672,11 +2696,14 @@ class ControlPanel(QWidget):
     def _play_inputs(self):
         for action, args in self._timeline.get(self.engine.now, []):
             if action == "call":
+                if len(self.engine.pending) >= MAX_CALL_COUNT:
+                    continue
                 call = self.engine.add_call(*args)
                 self._call_meta[call["id"]] = call
                 self.engine._prioritize()
             elif action == "batch":
-                for c in self.engine.add_random_calls(3):
+                count = args[0] if args else 3
+                for c in self.engine.add_random_calls(count):
                     self._call_meta[c["id"]] = c
                 self.engine._prioritize()
             elif action == "road":
@@ -3100,12 +3127,14 @@ class ControlPanel(QWidget):
     def add_random_batch(self):
         if len(self.engine.pending) >= MAX_CALL_COUNT:
             return
-        self._record_input("batch")
         added = self.engine.add_random_calls(3)
+        if not added:
+            return
+        self._record_input("batch", len(added))
         for c in added:
             self._call_meta[c["id"]] = c
         self.engine._prioritize()
-        self._log(f"[dk {self.engine.now}] 3 örnek acil çağrı eklendi (bekleyen: {len(self.engine.pending)}).")
+        self._log(f"[dk {self.engine.now}] {len(added)} örnek acil çağrı eklendi (bekleyen: {len(self.engine.pending)}).")
         self._sync_ui()
 
     def add_map_call(self, node_id: int):
@@ -3164,6 +3193,9 @@ class ControlPanel(QWidget):
         vehicles = state["araclar"]
         now_tick = state["tick"]
 
+        remaining = max(0, MAX_CALL_COUNT - len(pending))
+        self.random_calls_button.setEnabled(remaining > 0)
+        self.random_calls_button.setText(f"+{min(3, remaining)} Örnek" if remaining else "Kuyruk dolu")
         self.trace_button.setEnabled(self.engine.last_decision is not None)
         self.replay_button.setEnabled(bool(self._timeline))
         self._update_summary(stats, pending)
@@ -3533,8 +3565,17 @@ class ControlPanel(QWidget):
                 f"{rb['toplam_c_ms'] - ra['toplam_c_ms']:+.1f} ms",
             ),
         ]
+        for key, label, unit in (("gozlenen_bekleme_dk", "Ort. bekleme", " dk"),
+                                 ("en_uzun_bekleme_dk", "En uzun bekleme", " dk"),
+                                 ("geciken", "≥15 dk bekleyen", ""),
+                                 ("sira_ihlali", "Sıra ihlali", "")):
+            left, right = ra[key], rb[key]
+            decimals = 1 if key == "gozlenen_bekleme_dk" else 0
+            rows.append((label, f"{left:.{decimals}f}{unit}", f"{right:.{decimals}f}{unit}",
+                         f"{right-left:+.{decimals}f}{unit}"))
         for key, label in (("toplam_hazirlik_ms", "Hazırlık"), ("toplam_yardimci_sort_ms", "Yardımcı sıra"),
-                           ("toplam_eslestirme_ms", "Eşleştirme"), ("toplam_adim_ms", "Adımlar toplamı")):
+                           ("toplam_eslestirme_ms", "Eşleştirme"), ("toplam_adim_ms", "Adımlar toplamı"),
+                           ("toplam_girdi_ms", "Girdiler"), ("toplam_motor_ms", "Motor toplamı")):
             left, right = ra[key], rb[key]
             rows.append((label, f"{left:.2f} ms", f"{right:.2f} ms", f"{right-left:+.2f} ms"))
         for key, label in (("bulk", "Toplu Dijkstra"), ("candidate", "Aday taraması"),
@@ -3599,7 +3640,8 @@ class ControlPanel(QWidget):
         if self.worker is not None and self.worker.isRunning():
             return
         suite_key = str(self.bench_suite_combo.currentData())
-        self.worker = BenchmarkWorker(suite_key, self._map_data, self, self.distribution_combo.currentData())
+        selector = self.dispatch_data if suite_key == "dispatch" else self.distribution_combo
+        self.worker = BenchmarkWorker(suite_key, self._map_data, self, selector.currentData())
         self.worker.progress.connect(self.progress.setValue)
         self.worker.completed.connect(self._benchmark_done)
         self.worker.failed.connect(self._benchmark_failed)
@@ -3696,7 +3738,7 @@ class ControlPanel(QWidget):
             ax_top.set_yscale("log")
             ax_top.set_xlabel("Eşzamanlı Çağrı Sayısı (n)")
             ax_top.set_ylabel("Süre (ms)")
-            ax_top.set_title("Kaynak Atama Çalışma Süresi (C11)", color=c["chart_text"], fontsize=10.5, fontweight="bold")
+            ax_top.set_title(f"Kaynak atama · {p['distribution']} (C11)", color=c["chart_text"], fontsize=10.5, fontweight="bold")
 
             idx_x = list(range(len(xs)))
             ax_bot.bar(idx_x, p["bar_a"], width=0.48, color=PASTEL_PINK, edgecolor=PASTEL_ROSE, label="Greedy Optimalden Uzaklık (%)")

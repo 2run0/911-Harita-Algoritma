@@ -23,6 +23,7 @@ import math
 import random
 import sys
 import time
+from functools import wraps
 from dataclasses import fields, dataclass, field
 from pathlib import Path
 from typing import Callable, Iterable, Mapping
@@ -56,6 +57,7 @@ GECISLER = {MUSAIT: YOLDA, YOLDA: MUDAHALEDE, MUDAHALEDE: DONUSTE, DONUSTE: MUSA
 TUR_MERKEZ_TIPI = {0: "HASTANE", 1: "ITFAIYE", 2: "POLIS"}
 TURLER = tuple(TUR_MERKEZ_TIPI)
 
+MAX_CALL_COUNT = 50_000
 SLA_THRESHOLD_MIN = 15
 DEFAULT_MAP = ROOT / "data" / "ankara_merkez.json.gz"
 DISPATCH_ALGORITHMS = {"greedy": greedy_assign, "knapsack": knapsack_assign}
@@ -157,6 +159,22 @@ def haversine_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     return 2 * EARTH_RADIUS_M * math.asin(min(1.0, math.sqrt(a)))
 
 
+def timed_input(fn):
+    """Adım dışındaki motor çağrılarını yalnız en dış düzeyde ölç."""
+    @wraps(fn)
+    def measured(self, *args, **kwargs):
+        if self._scope is not None:
+            return fn(self, *args, **kwargs)
+        self._scope = "input"
+        start = time.perf_counter()
+        try:
+            return fn(self, *args, **kwargs)
+        finally:
+            self._stats["toplam_girdi_ms"] += (time.perf_counter() - start) * 1000
+            self._scope = None
+    return measured
+
+
 class SimulationEngine:
     """Sanal saat, araç durum makinesi, C rota motoru ve ihbar kuyruğunu yöneten motor."""
 
@@ -242,7 +260,12 @@ class SimulationEngine:
         self._blocked_calls: set[int] = set()
         self.last_decision = None
         self._dispatch_reasons: dict[int, str] = {}
+        self._scope = None
         self._stats = {
+            "toplam_girdi_ms": 0.0,
+            "girdi_sort_ms": 0.0,
+            "girdi_hazirlik_ms": 0.0,
+            "girdi_rota_ms": 0.0,
             "toplam_ihbar": 0,
             "toplam_atanan_puan": 0.0,
             "dispatch_cagrisi": 0,
@@ -318,6 +341,7 @@ class SimulationEngine:
             self._dispatch_reasons.pop(cid, None)
         self._blocked_calls.clear()
 
+    @timed_input
     def set_road_state(
         self,
         u: int,
@@ -343,6 +367,7 @@ class SimulationEngine:
             return self.reroute_affected_vehicles(updated_pairs)
         return []
 
+    @timed_input
     def apply_corridor_modifier(
         self,
         anchor_node_id: int,
@@ -398,6 +423,7 @@ class SimulationEngine:
         rerouted = self.reroute_affected_vehicles(all_updated, phase)
         return chosen_pairs, rerouted
 
+    @timed_input
     def clear_road_modifiers(self, phase=0.0) -> int:
         """Tüm trafik yoğunluklarını, yol kapanmalarını ve afet bölgelerini temizler."""
         affected = list(self.road_modifiers)
@@ -410,6 +436,7 @@ class SimulationEngine:
         self.reroute_affected_vehicles(affected, phase)
         return count
 
+    @timed_input
     def reroute_affected_vehicles(self, affected_edges: Iterable[tuple[int, int]], phase=0.0) -> list[dict]:
         """Kalan rotası etkilenen kenarlardan geçen hareket halindeki araçlara C motoruyla canlı yeni rota çizer."""
         affected_set = {(int(a), int(b)) for a, b in affected_edges}
@@ -512,7 +539,7 @@ class SimulationEngine:
         return max(1, math.ceil(minutes))
 
     def _method_row(self, name, purpose):
-        return self.method_metrics.setdefault((name, purpose),
+        return self.method_metrics.setdefault((name, purpose, self._scope or "input"),
                     {"runs": 0, "nodes": 0, "ms": 0.0, "hits": 0})
 
     def _measure_route(self, purpose, visited, elapsed):
@@ -527,9 +554,12 @@ class SimulationEngine:
         row["ms"] += elapsed
         self._stats["rota_cagrisi"] += 1
         self._stats["toplam_rota_ms"] += elapsed
+        if self._scope == "input":
+            self._stats["girdi_rota_ms"] += elapsed
         self._stats["son_rota_ms"] = elapsed
         self._stats["toplam_taranan_dugum"] += visited
 
+    @timed_input
     def compute_route(self, src: int, dst: int, *, purpose="mission") -> tuple[int, list[int], list[int]]:
         """İki düğüm arası (dakika, rota_düğümleri, taranan_düğümler) hesaplar."""
         if self._custom_travel_time_fn is not None:
@@ -572,6 +602,7 @@ class SimulationEngine:
         minutes, _, _ = self.compute_route(src, dst, purpose="candidate")
         return minutes
 
+    @timed_input
     def _fast_travel_time_from_bulk(self, src: int, dst: int) -> int:
         """Çoklu kriz çağrılarında tek kaynaktan tümüne C Dijkstra önbelleğiyle O(1) maliyet okur."""
         if src == dst:
@@ -599,8 +630,11 @@ class SimulationEngine:
         return 5 + 2 * int(call["oncelik"])
 
     # ------------------------------------------------------------------ ihbar girişi
+    @timed_input
     def add_call(self, node_id: int, tur: int, oncelik: int, ekip_ihtiyaci: int = 1) -> dict:
         """Şu anki sanal dakikada yeni ihbar ekler ve kopyasını döndürür."""
+        if len(self.pending) >= MAX_CALL_COUNT:
+            raise ValueError("Bekleyen çağrı sınırına ulaşıldı.")
         node_id, tur, oncelik = int(node_id), int(tur), int(oncelik)
         self._check_node(node_id)
         if tur not in TURLER:
@@ -623,8 +657,12 @@ class SimulationEngine:
         self.pending.append(call)
         return dict(call)
 
+    @timed_input
     def add_random_calls(self, count: int) -> list[dict]:
         """Rastgele kavşaklarda, tekrarlanabilir (seed) ihbarlar üretir."""
+        count = min(count, MAX_CALL_COUNT - len(self.pending))
+        if count <= 0:
+            return []
         groups = None
         if self.csr_graph is not None and self._custom_travel_time_fn is None:
             groups = self._station_components()
@@ -648,14 +686,18 @@ class SimulationEngine:
     def tick(self) -> list[dict]:
         """Simülasyonu 1 sanal dakika ilerletir; bu tick'te olan durum geçişlerini döndürür."""
         started = time.perf_counter()
-        first_event = len(self.events)
-        self.now += 1
-        self._advance_vehicles()
-        self._prioritize()
-        self._dispatch()
-        self._stats["son_adim_ms"] = (time.perf_counter() - started) * 1000
-        self._stats["toplam_adim_ms"] += self._stats["son_adim_ms"]
-        return self.events[first_event:]
+        self._scope = "step"
+        try:
+            first_event = len(self.events)
+            self.now += 1
+            self._advance_vehicles()
+            self._prioritize()
+            self._dispatch()
+            return self.events[first_event:]
+        finally:
+            self._stats["son_adim_ms"] = (time.perf_counter() - started) * 1000
+            self._stats["toplam_adim_ms"] += self._stats["son_adim_ms"]
+            self._scope = None
 
     def run(self, ticks: int) -> None:
         for _ in range(ticks):
@@ -762,8 +804,11 @@ class SimulationEngine:
         row = self._method_row(method, purpose)
         row["runs"] += 1
         row["ms"] += elapsed
+        if self._scope == "input":
+            counter = counter.replace("toplam_", "girdi_", 1)
         self._stats[counter] += elapsed
 
+    @timed_input
     def _prioritize(self) -> None:
         if not self.pending:
             return
@@ -1004,8 +1049,10 @@ class SimulationEngine:
         route_calls = self._stats["rota_cagrisi"]
         return {
             **self._stats,
-            "method_metrics": [dict(method=method, purpose=purpose, **row)
-                               for (method, purpose), row in self.method_metrics.items()],
+            "toplam_motor_ms": self._stats["toplam_adim_ms"] + self._stats["toplam_girdi_ms"],
+            "adim_rota_ms": self._stats["toplam_rota_ms"] - self._stats["girdi_rota_ms"],
+            "method_metrics": [dict(method=method, purpose=purpose, scope=scope, **row)
+                               for (method, purpose, scope), row in self.method_metrics.items()],
             "route_metrics": {k: dict(v) for k, v in self.route_metrics.items()},
             "tick": self.now,
             "algoritma": self.dispatch_algo,

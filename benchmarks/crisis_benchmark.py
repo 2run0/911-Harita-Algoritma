@@ -74,6 +74,8 @@ def main():
                         "tamamlanan": run["tamamlanan"], "bekleyen": run["bekleyen"],
                         "kritik_bekleyen": run["kritik_bekleyen"], "atanan_puan": run["kurtarilan_saf_puan"],
                         "tamamlanan_puan": run["tamamlanan_saf_puan"],
+                        **{k: run[k] for k in ("gozlenen_bekleme_dk", "en_uzun_bekleme_dk",
+                                               "geciken", "sira_ihlali")},
                         "ort_varis_dk": round(run["ortalama_varis_dk"], 3) if run["varan"] else "",
                         **{k: round(v, 4) for k, v in run.items() if k.endswith("_ms") and k != "toplam_c_ms"},
                         "taranan": run["toplam_taranan_dugum"],

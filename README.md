@@ -26,7 +26,7 @@ Python 3.10 veya üstü gerekir. Tam komuta merkezi için PyQt6, matplotlib ve G
 
 ```bash
 # Python bağımlılıkları
-python -m pip install PyQt6 matplotlib psutil
+python -m pip install -r requirements.txt
 
 # C motorunu derle (ilk kurulumda)
 python python_app/build_engine.py
@@ -64,7 +64,7 @@ Benchmark sonuçları `benchmarks/results/` dizininde tutulur; betiklerin tekrar
 
 ## Deney özeti
 
-**Analiz → Deney özeti** penceresi son toplu çalıştırmanın sonuçlarını açar. Kriz sekmesinde üç afet için 10 farklı tohumun ortalaması ve standart sapması yer alır. Küçük atamalar sekmesinde Greedy, Knapsack ve kesin seçim aynı örneklerde karşılaştırılır. Bellek sekmesinin üst satırı açık uygulamanın RAM kullanımını saniyede bir yeniler. Alttaki tablo ayrı çalışan kriz deneyinin kayıtlı ölçümleridir. Canlı bellek ve toplu kriz deneyi için `psutil` gerekir.
+**Analiz → Deney özeti** penceresi son toplu çalıştırmanın sonuçlarını açar. Kriz sekmesinde üç afet için 10 farklı tohumun ortalaması ve standart sapması yer alır. Bekleme sekmesi Heap ve Merge için kuyrukta geçirilen süreyi, 15 dakikaya ulaşan çağrıları ve eşit puanda geliş sırası ihlallerini karşılaştırır. Küçük atamalar sekmesinde Greedy, Knapsack ve kesin seçim aynı örneklerde karşılaştırılır. Bellek sekmesinin üst satırı açık uygulamanın RAM kullanımını saniyede bir yeniler. Alttaki tablo ayrı çalışan kriz deneyinin kayıtlı ölçümleridir. Canlı bellek ve toplu kriz deneyi için `psutil` gerekir.
 
 **Kriz karşılaştırması** düğmesi hızlı gösterim için tek tohum kullanır. Tüm kayıtları güncellemek için `python benchmarks/run_all.py` çalıştırılır.
 
@@ -77,6 +77,11 @@ Benchmark sonuçları `benchmarks/results/` dizininde tutulur; betiklerin tekrar
 - [Ölçüm ortamı ve dosya özetleri](benchmarks/results/environment.json)
 
 ## Simülasyonu kullanma
+
+- **Performans → Atama** bölümünde Rastgele veya Greedy tuzağı seçilebilir. 1.000 çağrıdaki fark ve tüm boyutlardaki en yüksek fark ayrı gösterilir.
+- **Algoritma ölçümleri** penceresinde Girdi, adım dışı çağrı ve yol işlemlerini gösterir. Adım, sanal dakikayı ilerleten motor işlemlerini gösterir.
+- Bekleyen kuyruk 50.000 çağrı ile sınırlıdır. Örnek düğmesi kalan kapasiteye göre bir, iki veya üç çağrı ekler. Tekrar oynatmada kaydedilen sayı kullanılır.
+
 
 - Yoğun operasyonlarda bekleyen çağrılar 100 kayıtlık sayfalara ayrılır. Arama bütün sayfalarda çalışır. Seçilen çağrı atandığında ve tamamlandığında ilgili sekmeye geçilir. Kritik filtre, gizlediği aktif ve bekleyen çağrı sayısını gösterir.
 - 100'den fazla çağrı bekliyorsa hesaplama arka planda yapılır. Adım tamamlanana kadar yeni olay girişi kapalıdır. Haritayı sürükleyebilir ve yakınlaştırabilirsiniz.

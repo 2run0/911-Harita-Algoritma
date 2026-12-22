@@ -20,6 +20,36 @@ class PanelTest(unittest.TestCase):
     def setUp(self):
         self.panel.reset_simulation()
 
+    def test_partial_batch_replay(self):
+        from unittest.mock import patch
+        p = self.panel
+        with patch("python_app.simulation.MAX_CALL_COUNT", 4), patch("python_app.control_panel.MAX_CALL_COUNT", 4):
+            p.add_random_batch()
+            self.assertEqual(p.random_calls_button.text(), "+1 Örnek")
+            p.add_random_batch()
+            self.assertIn("1 örnek", p.event_log.item(0).text())
+            self.assertFalse(p.random_calls_button.isEnabled())
+            p.add_random_batch()
+            expected = list(p.engine.pending)
+            timeline = p._timeline
+            self.assertEqual(timeline[0], [("batch", (3,)), ("batch", (1,))])
+            p.reset_simulation()
+            p._timeline = timeline
+            p._play_inputs()
+            self.assertEqual(p.engine.pending, expected)
+
+    def test_dispatch_summary(self):
+        from python_app.control_panel import BenchmarkWorker
+        p = self.panel
+        p.bench_suite_combo.setCurrentIndex(p.bench_suite_combo.findData("dispatch"))
+        self.assertFalse(p.dispatch_data.isHidden())
+        self.assertTrue(p.distribution_combo.isHidden())
+        for key, last, highest in [("trap", "0.74", "10.74"), ("random", "0.02", "3.42")]:
+            data = BenchmarkWorker("dispatch", {}, distribution=key)._run_dispatch_suite()
+            self.assertIn(f"1.000 çağrıda fark %{last}", data["summary"])
+            self.assertIn(f"En yüksek fark %{highest} (20 çağrı)", data["summary"])
+        p.bench_suite_combo.setCurrentIndex(0)
+
     def test_study_dialog(self):
         from PyQt6.QtCore import QTimer
         from PyQt6.QtWidgets import QLabel, QTableWidget, QTabWidget
@@ -34,12 +64,12 @@ class PanelTest(unittest.TestCase):
                     table = tabs.widget(i).findChild(QTableWidget)
                     snapshots.append((tabs.tabText(i), table.rowCount()))
                 snapshots.append(any("Canlı uygulama" in label.text()
-                                     for label in tabs.widget(2).findChildren(QLabel)))
+                                     for label in tabs.widget(3).findChildren(QLabel)))
             dialog.accept()
 
         QTimer.singleShot(100, inspect)
         self.panel.study_button.click()
-        self.assertEqual(snapshots, [("Kriz", 18), ("Küçük atamalar", 21), ("Bellek", 90), True])
+        self.assertEqual(snapshots, [("Kriz", 18), ("Bekleme", 6), ("Küçük atamalar", 21), ("Bellek", 90), True])
 
     def test_search_filters_and_history(self):
         p = self.panel

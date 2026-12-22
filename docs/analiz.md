@@ -31,9 +31,9 @@ Proje kökünde `python benchmarks/run_all.py` C motorunu derler, deneyleri sır
 
 ## Bulgular
 
-- 50.000 rastgele çağrıda Merge 4,340 ms, Heap 5,664 ms sürdü. İkisi de doğru sıraladı. Merge eşit puanların sırasını korudu. Heap için 20.060 komşu sıra ihlali görüldü. Kararsızlık sıralama hatası değildir.
-- 50.000 eşit puanlı çağrıda Heap 0,388 ms, Merge 1,797 ms sürdü. Heap 49.998 sıra ihlali üretti. Eşit puanlarda geliş sırası korunacaksa Merge tercih edilir.
-- 50.000 kayıtta 250 sorgu doğrusal aramada 3,830 ms, hazır sıralı dizide 0,020 ms, sıralama dahil 4,891 ms sürdü. İlk pakette doğrusal arama daha hızlıydı. Sıralı veri yeniden kullanıldığında hazırlık maliyeti tekrarlanmaz.
+- 50.000 rastgele çağrıda Merge 8,360 ms, Heap 10,410 ms sürdü. İkisi de doğru sıraladı. Merge eşit puanların sırasını korudu. Heap için 20.060 komşu sıra ihlali görüldü. Kararsızlık sıralama hatası değildir.
+- 50.000 eşit puanlı çağrıda Heap 0,561 ms, Merge 2,394 ms sürdü. Heap 49.998 sıra ihlali üretti. Eşit puanlarda geliş sırası korunacaksa Merge tercih edilir.
+- 50.000 kayıtta 250 sorgu doğrusal aramada 4,882 ms, hazır sıralı dizide 0,029 ms, sıralama dahil 6,344 ms sürdü. İlk pakette doğrusal arama daha hızlıydı. Sıralı veri yeniden kullanıldığında hazırlık maliyeti tekrarlanmaz.
 - Ankara Merkez'deki 11 çiftte maliyetler eşitti. Sabit rotada iki yöntem de 8.176,69 m buldu. A* 6.693, Dijkstra 27.198 kavşak taradı. %75,39 azalma bu rotaya aittir.
 - 1.000 rastgele çağrıda Greedy 147.378, DP 147.409 puan aldı. Fark %0,021 iken 20 çağrılık zor örnekte %10,735 oldu. Greedy'nin kaybı girdi dağılımına bağlıdır.
 
@@ -45,6 +45,32 @@ Kriz deneyinde toplam tamamlanan görev sayısı, tamamlanan öncelik puanı ve 
 | zincirleme_kaza | 32,7 ± 2,7 / 32,2 ± 2,3 | 12060,0 ± 844,9 / 11990,0 ± 868,5 | 1,6 ± 1,0 / 1,8 ± 1,2 |
 | sanayi_yangini | 31,4 ± 4,4 / 31,7 ± 4,7 | 11090,0 ± 1540,2 / 11220,0 ± 1588,0 | 9,3 ± 3,5 / 9,4 ± 3,4 |
 
+### Aynı tohumda tamamlanan görev puanı
+
+Her eşleşmede Knapsack puanından Greedy puanı çıkarıldı. Farklar aynı afet ve aynı çağrılar üzerinden hesaplandı.
+
+| Senaryo | Greedy önde | Eşit | Knapsack önde | Fark ortalaması ± örnek standart sapma |
+|---|---:|---:|---:|---:|
+| Deprem | 3 | 4 | 3 | +110 ± 384,3 |
+| Zincirleme kaza | 4 | 5 | 1 | −70 ± 141,8 |
+| Sanayi yangını | 2 | 4 | 4 | +130 ± 226,3 |
+
+Depremde her yöntem üçer kez öne geçmiştir. Knapsack iki koşuda 900 ve 700 puanlık üstünlük sağlayarak ortalamayı yükseltmiştir. Bu on koşu tüm afetlerde tek bir yöntemin üstün olduğu sonucunu desteklemez.
+
+### Bekleme ve eşit puanlar
+
+Bekleme süresi çağrının gelişinden ekip atamasına kadar ölçülür. Atanmamış çağrılarda gözlem sonuna dek geçen süre alınır. Böylece her çağrı bir kez sayılır. Bekleme sekmesi tüm çağrıların gözlenen ortalamasını, koşu başına en uzun beklemeyi ve en az 15 dakika beklemiş çağrı sayısını gösterir. Operasyon ekranındaki atama ortalaması yalnız atanan çağrıları içerir.
+
+Eşit puanlı komşu çağrılarda büyük kimlik önce gelirse bir sıra ihlali sayılır. Kimlikler geliş sırasıyla artar. Bu denetim her adımda ilk sıralamadan sonra yapılır. Bir çift birden fazla adımda sayılabilir. Sayı tekil çağrı sayısını ifade etmez.
+
+| Senaryo | Heap / Merge ortalama bekleme (dk) | Heap / Merge ≥15 dk bekleyen | Heap / Merge sıra ihlali |
+|---|---:|---:|---:|
+| Deprem | 31,32 / 30,91 | 46,8 / 46,6 | 696,9 / 0 |
+| Zincirleme kaza | 21,51 / 21,55 | 24,7 / 24,8 | 270,8 / 0 |
+| Sanayi yangını | 25,72 / 25,70 | 31,4 / 31,1 | 380,0 / 0 |
+
+Her hücre 10 koşunun ortalamasıdır. Her iki sıralamada da en uzun gözlenen bekleme 60 dakikalık pencere sınırına ulaşmıştır. Merge eşit puanlarda geliş sırasını korumuştur. Ortalama bekleme farkı üç senaryoda da yarım dakikadan küçüktür.
+
 Tek adımda yüksek puanlı çağrıları seçmek bütün senaryoda en fazla görevin tamamlanmasını garanti etmez.
 
 ## Küçük atamalarda kesin çözümle karşılaştırma
@@ -53,9 +79,9 @@ Tek adımda yüksek puanlı çağrıları seçmek bütün senaryoda en fazla gö
 
 | Yöntem | Optimuma ulaşan örnek | 8 çağrıda ortalama puan | 8 çağrıda süre (ms) |
 |---|---:|---:|---:|
-| Greedy | 199/210 | 1146,03 | 0,078 |
-| Knapsack | 201/210 | 1172,77 | 0,071 |
-| Kesin | 210/210 | 1212,90 | 0,702 |
+| Greedy | 199/210 | 1146,03 | 0,085 |
+| Knapsack | 201/210 | 1172,77 | 0,101 |
+| Kesin | 210/210 | 1212,90 | 0,873 |
 
 Süre seçim, yardımcı sıralama ve ekip eşleştirme sürelerinin toplamıdır. Rota, puan hazırlığı ve doğrulama hariçtir. Kesin yöntem aynı alt küme denetimini referansla paylaşır. Bu satır seçilen optimumun ekiplere atanabildiğini kontrol eder. Bağımsız [doğruluk testi](../tests/test_experiments.py) aynı 210 girdide her çağrı için boş ekip kombinasyonlarını deneyerek her dolu ekip kümesinin en iyi puanını saklar. Bu denetim Hall koşulunu kullanmaz. Greedy ve Knapsack C köprüsünü, kesin seçim Python kodunu kullanır. Kapasiteye göre en yüksek puanı bulan Knapsack, ekiplerin erişebileceği bölgeler farklı olduğunda puan kaybedebilir.
 
@@ -76,6 +102,6 @@ C dosyaları sıralama, arama, yığın, graf ve kaynak seçimi mantığını uy
 
 ### Canlı sürelerin yorumu
 
-Adım süresi araç hareketi, puanlama, aday hazırlığı, rota, seçim, eşleştirme ve küçük örnek doğrulamasını kapsar. Arayüz çizimi ve adım dışı senaryo kurulumu hariçtir. Aşama süreleri toplamın parçalarıdır. Ana sıralama ve seçim süreleri Python ile C arasındaki veri aktarımını içerir. Kesin seçim Python'da çalışır. Hazırlık süresinden ölçülen rota ve ana sıralama süreleri çıkarılır. Eşleştirme öncesindeki yardımcı Merge ayrı ölçülür. Toplu Dijkstra için her yeni kaynak hesabı bir çalıştırma, aynı diziden sonraki okumalar önbellek isabetidir.
+Adım süresi araç hareketi, puanlama, aday hazırlığı, rota, seçim, eşleştirme ve küçük örnek doğrulamasını kapsar. Girdi süresi, adım dışında motora verilen çağrıların eklenmesi ve sıralanması ile yol değişikliklerini ve bunların yol açtığı rota hesaplarını kapsar. İç içe çağrılarda yalnız dış işlemin süresi toplama eklenir. Motor toplamı adım ve girdi sürelerinin toplamıdır. Arayüz çizimi, senaryo planı üretimi ve bekleme süreleri hariçtir. Yöntem tablosundaki satırlar kapsamlarına göre ayrılır. Rota toplamı iki kapsamı da içerir. A/B ekranındaki sıra, seçim ve rota toplamı yalnız adım içindeki işlemleri kapsar. Ana sıralama ve seçim süreleri Python ile C arasındaki veri aktarımını içerir. Kesin seçim Python'da çalışır. Hazırlık süresinden ölçülen rota ve ana sıralama süreleri çıkarılır. Eşleştirme öncesindeki yardımcı Merge ayrı ölçülür. Toplu Dijkstra için her yeni kaynak hesabı bir çalıştırma, aynı diziden sonraki okumalar önbellek isabetidir.
 
 [Mevcut doğruluk kontrolleri](../tests) küçük grafların elle hesaplanan sonuçlarını, ulaşılamayan hedefi, sıralama ve arama sonuçlarını ve küçük atama örneklerinde tüm alt kümeleri karşılaştırır. DP'nin Greedy'den düşük olmaması tek başına optimumluk kanıtı değildir. Deneylerdeki sayısal sütunlar ilgili çalıştırmanın çıktılarıdır. Test paketi ayrı olarak `python -m unittest discover -s tests -v` ile çalıştırılır.

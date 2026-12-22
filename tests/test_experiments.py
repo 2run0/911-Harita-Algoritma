@@ -88,7 +88,8 @@ class ReportTests(unittest.TestCase):
         for r in summary:
             group = [x for x in rows if all(x[k] == r[k] for k in ("senaryo", "degisken", "grup", "ayar"))]
             self.assertEqual(sorted(int(x["tohum"]) for x in group), list(SEEDS))
-            for metric in ("tamamlanan", "toplam_adim_ms", "kritik_bekleyen"):
+            for metric in ("tamamlanan", "toplam_adim_ms", "kritik_bekleyen",
+                           "gozlenen_bekleme_dk", "en_uzun_bekleme_dk", "geciken", "sira_ihlali"):
                 values = [float(x[metric]) for x in group]
                 self.assertAlmostEqual(float(r[metric + "_ort"]), mean(values), delta=0.00001)
                 self.assertAlmostEqual(float(r[metric + "_sd"]), stdev(values), delta=0.00001)
@@ -98,6 +99,17 @@ class ReportTests(unittest.TestCase):
             self.assertEqual(pair[0]["ihbar"], pair[1]["ihbar"])
             self.assertGreater(min(float(m[k]) for k in ("once_rss_mib", "sonra_rss_mib")), 0)
         for x in rows:
+            self.assertLessEqual(float(x["gozlenen_bekleme_dk"]), int(x["en_uzun_bekleme_dk"]))
+            self.assertLessEqual(int(x["en_uzun_bekleme_dk"]), 60)
+            self.assertLessEqual(int(x["geciken"]), int(x["ihbar"]))
+            self.assertAlmostEqual(float(x["toplam_motor_ms"]),
+                                   float(x["toplam_adim_ms"]) + float(x["toplam_girdi_ms"]),
+                                   delta=0.0002)
+            self.assertAlmostEqual(float(x["toplam_rota_ms"]),
+                                   float(x["adim_rota_ms"]) + float(x["girdi_rota_ms"]),
+                                   delta=0.0002)
+            if x["ayar"].endswith("MERGE"):
+                self.assertEqual(int(x["sira_ihlali"]), 0)
             self.assertEqual(int(x["atanan"]) + int(x["bekleyen"]), int(x["ihbar"]))
             self.assertLessEqual(int(x["tamamlanan"]), int(x["varan"]))
             self.assertLessEqual(int(x["varan"]), int(x["atanan"]))

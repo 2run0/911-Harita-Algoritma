@@ -256,6 +256,9 @@ def build_scenario_plan(
 def apply_scenario_to_engine(engine, scenario_key: str, seed: int = 2026) -> dict:
     """Verilen SimulationEngine üzerine afet senaryosunu (hasar bölgesi + yol kapanması + çağrılar) uygular."""
     plan = build_scenario_plan(engine.nodes, engine.edges, scenario_key, seed=seed)
+    from python_app.simulation import MAX_CALL_COUNT
+    if len(engine.pending) + len(plan["calls"]) > MAX_CALL_COUNT:
+        raise ValueError("Afet senaryosu için çağrı kapasitesi yetersiz.")
     engine.active_zones = [plan["zone"]]
 
     affected: list[tuple[int, int]] = []
@@ -293,7 +296,7 @@ def run_crisis_ab_comparison(
 ) -> dict:
     """Aynı afet senaryosunu 'Altın Saat' (kısıtlı ekip/bütçe) penceresinde iki C kombinasyonuyla kıyaslar."""
     from python_app.c_bridge import CSRGraph
-    from python_app.simulation import SimulationEngine
+    from python_app.simulation import SimulationEngine, SLA_THRESHOLD_MIN
 
     nodes = list(map_data["nodes"])
     edges = list(map_data.get("edges", []))
@@ -328,6 +331,7 @@ def run_crisis_ab_comparison(
             for c in main_plan["calls"]:
                 eng.add_call(**c)
 
+            order_breaks = 0
             for t in range(1, max_ticks + 1):
                 if t in (12, 24):
                     offset = 0 if t == 12 else 12
@@ -337,6 +341,11 @@ def run_crisis_ab_comparison(
                         for u, v in wave2_plan["closed_edges"][:3]:
                             eng.set_road_state(u, v, 0.0, bidirectional=True, reroute_active=True)
                 eng.tick()
+                trace = eng.last_decision
+                if trace and trace["tick"] == eng.now:
+                    calls = trace["calls"]
+                    order_breaks += sum(a["puan"] == b["puan"] and a["id"] > b["id"]
+                                        for a, b in zip(calls, calls[1:]))
                 if progress_cb is not None and t % 6 == 0:
                     base_pct = idx * 50
                     progress_cb(min(99, base_pct + int(t * 50 / max_ticks)))
@@ -344,6 +353,7 @@ def run_crisis_ab_comparison(
                     break
 
             st = eng.get_stats()
+            waits = eng._wait_times + [eng.now - c["gelis_tick"] for c in eng.pending]
             # Gecikme ödülünden bağımsız kurtarılan saf aciliyet puanı (oncelik * 100)
             pure_completed_score = sum(float(rec["call"]["oncelik"]) * 100.0 for rec in eng.completed)
             pure_assigned_score = pure_completed_score + sum(
@@ -351,7 +361,7 @@ def run_crisis_ab_comparison(
             )
             total_c_ms = (
                 float(st["toplam_dispatch_ms"])
-                + float(st["toplam_rota_ms"])
+                + float(st["adim_rota_ms"])
                 + float(st.get("toplam_sort_ms", 0.0))
             )
             results.append(
@@ -371,6 +381,10 @@ def run_crisis_ab_comparison(
                     "kurtarilan_saf_puan": pure_assigned_score,
                     "tamamlanan_saf_puan": pure_completed_score,
                     "toplam_atanan_puan": st["toplam_atanan_puan"],
+                    "gozlenen_bekleme_dk": sum(waits) / len(waits) if waits else 0,
+                    "en_uzun_bekleme_dk": max(waits, default=0),
+                    "geciken": sum(w >= SLA_THRESHOLD_MIN for w in waits),
+                    "sira_ihlali": order_breaks,
                     "ortalama_bekleme_dk": st["ortalama_bekleme_dk"],
                     "ortalama_varis_dk": st["ortalama_varis_dk"],
                     "toplam_taranan_dugum": st["toplam_taranan_dugum"],
@@ -379,7 +393,8 @@ def run_crisis_ab_comparison(
                     "toplam_dispatch_ms": st["toplam_dispatch_ms"],
                     "toplam_rota_ms": st["toplam_rota_ms"],
                     "toplam_c_ms": total_c_ms,  # Eski istemciler için köprü dahil süre
-                    **{k: st[k] for k in ("toplam_adim_ms", "toplam_hazirlik_ms",
+                    **{k: st[k] for k in ("toplam_adim_ms", "toplam_hazirlik_ms", "toplam_girdi_ms",
+                                           "adim_rota_ms", "girdi_rota_ms", "toplam_motor_ms",
                                            "toplam_yardimci_sort_ms", "toplam_eslestirme_ms",
                                            "toplam_sort_ms")},
                     "yeniden_rotalama": st.get("yeniden_rotalama", 0),
