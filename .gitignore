@@ -1,3 +1,10 @@
+
+.idea/
+data/cache/
+data/.tile_cache/
+c_core/*.dll
+c_core/*.o
+__pycache__/
 *.dll
 *.so
 *.dylib
