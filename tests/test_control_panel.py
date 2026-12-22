@@ -116,6 +116,31 @@ class PanelTest(unittest.TestCase):
             self.assertIn(f"En yüksek fark %{highest} (20 çağrı)", data["summary"])
         p.bench_suite_combo.setCurrentIndex(0)
 
+    def test_critical_checkbox_and_pending_counter(self):
+        from PyQt6.QtWidgets import QCheckBox
+        p = self.panel
+        self.assertIsInstance(p.critical_filter, QCheckBox)
+        self.assertEqual(p.card_critical.title_label.text(), "Kritik bekleyen")
+        self.assertIn("önceliği 5", p.card_critical.toolTip())
+        for priority in (4, 5):
+            p.priority_spin.setValue(priority)
+            p.add_map_call(p.engine.stations[0][0])
+        p.critical_filter.click()
+        self.assertTrue(p.critical_filter.isChecked())
+        self.assertIn("1 gizli", p.critical_filter.text())
+        self.assertEqual(p.pending_table.rowCount(), 1)
+        self.assertEqual(p.card_critical.value_label.text(), "1")
+        p._execute_tick()
+        self.assertEqual(p.card_critical.value_label.text(), "0")
+        self.assertEqual(p.active_table.rowCount(), 1)
+        self.assertEqual(p.active_table.item(0, 2).text(), "5")
+        p.critical_filter.click()
+        self.assertEqual(p.active_table.rowCount(), 2)
+        p.reset_simulation()
+        p.critical_filter.click()
+        self.assertTrue(p.critical_filter.isChecked())
+        self.assertEqual(p.critical_filter.text(), "Yalnız kritik")
+
     def test_critical_filter_clears_hidden_call(self):
         p = self.panel
         p.priority_spin.setValue(2)

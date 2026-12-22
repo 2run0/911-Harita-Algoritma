@@ -108,6 +108,8 @@ Benchmark sonuçları `benchmarks/results/` dizininde tutulur; betiklerin tekrar
 - **Çağrı yoğunluğu** bu turdaki tüm çağrıları, tamamlananlar dahil, yaklaşık 600 metrelik hücrelerde sayar. Renkler en yoğun hücreye göre ölçeklenir.
 - **Kapsama alanları** mevcut merkezlerden yönlü yollar üzerinden 5, 10 ve 15 dakika içinde ulaşılabilen kavşakları gösterir. Çok kaynaklı Dijkstra güncel trafik ve kapanmaları hesaba katar. Merkezde ekip hazır olduğu varsayılır.
 - **İstasyon önerisi** beş dakika dışındaki çağrı kavşaklarından, mevcut merkezleri hariç tutarak en çok talep gören en fazla 24 adayı değerlendirir. Tek yeni merkez için ek olarak kapsanan çağrı sayısını en çok artıran adayı yıldızla gösterir. Eşitlikte ek çağrıların toplam yol süresi, ardından kavşak numarası kullanılır. **Öneriye git** menüsünden seçilen hizmetin aday kavşağına gidilir. Öneri filoyu değiştirmez. Her iki analizde de bir Dijkstra taraması en kötü durumda O((V+E) log V) zaman ve O(V+E) ek alan kullanır. Öneri için hizmet başına en fazla 24 ek tarama yapılır.
+- **Yolu Kapat** modunda imlecin altında vurgulanan yol parçasına tıklayın. Çift yönlü bir yolun iki yönü de kapanır. **Yoğun Trafik** kapalı bir yolu açmaz.
+- **Senaryo değişikliği** kapalı yolları korur. Canlı afet senaryoları yeni çağrıları, afet bölgesini ve trafik yoğunluğunu yükler. **Yolları Aç** yol kısıtlarını kaldırır, afet bölgesini ve dinamik trafik ayarını korur. **Sıfırla** operasyonu ve kısıtları temizler. Bağımsız kriz karşılaştırmasında iki yöntem aynı hazır yol kapanmalarıyla sınanır.
 - **Dinamik trafik** açıldığında saat 07.30 başlangıcına göre 10 dakikalık dilimlerle ana yollar yavaşlar. Simüle edilen 08.00 ve 18.00 yoğunluklarında yol süresi 1,8 katına çıkar. Elle verilen çarpan ayrıca uygulanır, kapalı yollar kapalı kalır. Senaryo değiştiğinde bu ayar korunur. Tekrar oynatma trafik değişimlerini uygular. **Sıfırla** dinamik trafiği kapatır.
 
 **Sonuç → Algoritma ölçümleri** penceresindeki Harita satırları, çalıştırılan kapsama ve istasyon önerisi hesaplarının sayısını ve birikimli sürelerini gösterir. Harita çizimi bu sürelere dahil edilmez. Önbellekten kullanılan kapsama sonuçları yeni hesap sayılmaz. Planlama süreleri motor toplamından ayrı tutulur.
@@ -117,17 +119,17 @@ Benchmark sonuçları `benchmarks/results/` dizininde tutulur; betiklerin tekrar
 - **Performans → Atama** bölümünde Rastgele veya Greedy tuzağı seçilebilir. 1.000 çağrıdaki fark ve tüm boyutlardaki en yüksek fark ayrı gösterilir.
 - **Algoritma ölçümleri** penceresinde Girdi, adım dışı çağrı ve yol işlemlerini gösterir. Adım, sanal dakikayı ilerleten motor işlemlerini gösterir.
 - Bekleyen kuyruk 50.000 çağrı ile sınırlıdır. Örnek düğmesi kalan kapasiteye göre bir, iki veya üç çağrı ekler. Tekrar oynatmada kaydedilen sayı kullanılır.
-
-
-- Yoğun operasyonlarda bekleyen çağrılar 100 kayıtlık sayfalara ayrılır. Arama bütün sayfalarda çalışır. Seçilen çağrı atandığında ve tamamlandığında ilgili sekmeye geçilir. Kritik filtre, gizlediği aktif ve bekleyen çağrı sayısını gösterir.
-- 100'den fazla çağrı bekliyorsa hesaplama arka planda yapılır. Adım tamamlanana kadar yeni olay girişi kapalıdır. Haritayı sürükleyebilir ve yakınlaştırabilirsiniz.
+- Yoğun operasyonlarda bekleyen çağrılar 100 kayıtlık sayfalara ayrılır. Arama bütün sayfalarda çalışır. Seçilen çağrı atandığında ve tamamlandığında ilgili sekmeye geçilir.
+- **Yalnız kritik** işaretlendiğinde bekleyen, aktif ve geçmiş listelerinde yalnızca önceliği 5 olan çağrılar görünür. Haritada da aynı filtre uygulanır. Filtre açıkken kutu kırmızıyla vurgulanır. Yanındaki sayı üç listede gizlenen çağrıların toplamını gösterir. Filtre atama sırasını veya simülasyonu değiştirmez.
+- **Kritik bekleyen** sayacı yalnızca henüz ekip atanmamış, önceliği 5 olan çağrıları sayar. Kritik bir çağrıya ekip atandığında sayaç düşer. Çağrı, Aktif listesinde görünmeye devam eder.
+- 100'den fazla çağrı bekliyorsa hesaplama arka planda yapılır. Hesaplama sırasında yeni çağrı girişi duraklar. Haritada seçilen yol değişiklikleri adım bittiğinde uygulanır. Haritayı sürükleyebilir ve yakınlaştırabilirsiniz.
 - **Geçmiş** tamamlanan çağrıları listeler. Numara araması kaydın bulunduğu sekmeyi açar. Kritik filtresi kaydı gizliyorsa kaldırılır.
 - **Katmanlar → Graf görünümü** açıkken kavşağın üzerine gelerek yönleri ve geçiş sürelerini inceleyin. **Seçili ekibi takip et** ekibi görünür tutar. Elle sürüklemek takibi kapatır.
 - **Kaynak Atama → Kesin** en fazla sekiz bekleyen çağrıda ekip çakışmalarını seçim sırasında çözer. Daha büyük kuyrukta Knapsack DP kullanır.
 - **Sıralama · Merge / Heap** deneyinde altı girdi dağılımı seçilebilir.
 - **Sonuç → Algoritma ölçümleri** adım toplamını, hazırlığı, yardımcı Merge sıralamasını ve eşleştirmeyi gösterir. Ana sıralama, ekip seçimi, toplu Dijkstra, aday, görev ve yeniden rota hesaplarını kullanılan yönteme göre ayırır. Yöntem değişikliği geçmiş ölçümleri değiştirmez. Önbellekten gelen yanıtlar yeni tarama sayılmaz.
 - **Karar adımları** sekiz veya daha az bekleyen çağrıyla başlayan turlarda, ekip uygunluğunu dikkate alan en iyi seçimle karşılaştırma yapar. Önce kritik çağrı sayısı, ardından puan değerlendirilir.
-- Haritadan çağrı açmadan önce türü, önceliği ve gereken ekip sayısını seçin. **Yalnız kritik** ile önceliği 5 olan çağrıları süzebilirsiniz.
+- Haritadan çağrı açmadan önce türü, önceliği ve gereken ekip sayısını seçin.
 - **+1 Dk** ile atama yapıldıktan sonra **Karar adımları** son turdaki sıralamayı, ilk seçimi ve ekip eşleştirmesini gösterir. Açıldığında simülasyon duraklar.
 - **Katmanlar → Graf görünümü** kavşakları ve yol bağlantılarını gösterir. **Yalnız seçili ekip rotası** için hareket eden bir ekip seçin.
 - Senaryo seçimi saati, çağrıları ve ekipleri sıfırlar. **Yolları aç ve sürdür** mevcut operasyonu koruyarak yol kısıtlarını kaldırır. Kalıcı bağlantı sorunu olan çağrılar beklemede kalır. Bekleyen satırın üzerine gelince gerekçeyi görebilirsiniz.

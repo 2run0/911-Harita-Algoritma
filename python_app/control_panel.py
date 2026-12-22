@@ -36,7 +36,7 @@ from python_app.ui_theme import (
     STEP_GLIDE_MS, THEMES, TRAFFIC_MULTIPLIER, TUR_ADLARI, TUR_EKIP_ONEK,
     VEHICLE_STATE_COLORS_DARK, VEHICLE_STATE_LABELS,
 )
-from python_app.ui_widgets import StatPill, SunMoonSwitch
+from python_app.ui_widgets import CriticalFilter, StatPill, SunMoonSwitch
 
 
 class TickWorker(QThread):
@@ -219,7 +219,8 @@ class ControlPanel(AnalysisPanelMixin, QWidget):
         total_teams = len(self.engine.vehicles)
         self.card_clock = StatPill("Saat", "0 dk")
         self.card_pending = StatPill("Bekleyen", "0")
-        self.card_critical = StatPill("Kritik", "0")
+        self.card_critical = StatPill("Kritik bekleyen", "0")
+        self.card_critical.setToolTip("Atama bekleyen, önceliği 5 olan çağrı sayısı. Filtre bu sayıyı değiştirmez.")
         self.card_active = StatPill("Müdahale", "0")
         self.card_done = StatPill("Tamamlanan", "0")
         self.card_teams = StatPill("Müsait", f"{total_teams}/{total_teams}")
@@ -293,9 +294,9 @@ class ControlPanel(AnalysisPanelMixin, QWidget):
         self.search_button = QPushButton("Ara")
         search_row.addWidget(self.search_input, 1)
         search_row.addWidget(self.search_button)
-        self.critical_filter = QPushButton("Yalnız kritik")
-        self.critical_filter.setCheckable(True)
-        self.critical_filter.setObjectName("segmentButton")
+        self.critical_filter = CriticalFilter("Yalnız kritik")
+        self.critical_filter.setObjectName("criticalFilter")
+        self.critical_filter.setToolTip("Listelerde ve haritada yalnızca önceliği 5 olan çağrıları göster.")
         self.critical_filter.toggled.connect(self._filter_critical)
         search_row.addWidget(self.critical_filter)
         op_layout.addLayout(search_row)
@@ -859,6 +860,8 @@ class ControlPanel(AnalysisPanelMixin, QWidget):
 
     def _apply_theme(self):
         c = THEMES[self.theme]
+        critical_bg, critical_text = (("#472331", "#FFB4C3") if self.theme == "dark"
+                                      else ("#FDE7EC", "#9F1239"))
         self.setStyleSheet(f"""
             QWidget {{ background:{c['app']}; color:{c['text']}; font-size:12px; }}
             QFrame#topCommandBar {{ background:{c['topbar']}; border:1px solid {c['border']}; border-radius:10px; }}
@@ -884,6 +887,18 @@ class ControlPanel(AnalysisPanelMixin, QWidget):
             QPushButton#primaryButton:hover {{ background:#5B409B; border-color:#5B409B; }}
             QPushButton#segmentButton {{ background:{c['subtle_card']}; color:{c['muted']}; font-weight:600; }}
             QPushButton#segmentButton:checked {{ background:{c['selection']}; color:{c['text']}; border-color:{c['accent']}; font-weight:700; }}
+            QCheckBox#criticalFilter {{
+                background:transparent; color:{c['text']}; border:1px solid transparent;
+                border-radius:7px; padding:5px 7px; min-height:24px; spacing:6px;
+            }}
+            QCheckBox#criticalFilter:checked {{
+                background:{critical_bg}; color:{critical_text}; font-weight:700;
+            }}
+            QCheckBox#criticalFilter::indicator {{
+                width:14px; height:14px; background:{c['field']}; border:1px solid {c['muted']}; border-radius:4px;
+            }}
+            QCheckBox#criticalFilter::indicator:checked {{ background:#B42342; border-color:#B42342; }}
+            QCheckBox#criticalFilter:focus {{ border-color:{c['accent']}; }}
             QPushButton#flatToggle {{ background:transparent; border:0; text-align:left; font-weight:700; color:{c['muted']}; padding:2px 4px; min-height:18px; }}
             QMenu {{ background:{c['panel']}; color:{c['text']}; border:1px solid {c['border']}; padding:4px; }}
             QMenu::item {{ padding:6px 18px; border-radius:4px; }}
@@ -1595,8 +1610,7 @@ class ControlPanel(AnalysisPanelMixin, QWidget):
         self._update_history()
         hidden = (stats["bekleyen"] + stats["aktif"] + stats["tamamlanan"]
                   - len(active) - len(pending) - self.history_table.rowCount())
-        self.critical_filter.setText(f"Kritik · {hidden} gizli" if hidden else "Yalnız kritik")
-        self.critical_filter.setToolTip("Bekleyen, aktif ve geçmiş çağrılarda yalnızca önceliği 5 olanları göster")
+        self.critical_filter.setText(f"Yalnız kritik · {number(hidden)} gizli" if hidden else "Yalnız kritik")
         self.card_active.set_value(number(stats["aktif"]))
         self.card_done.set_value(number(stats["tamamlanan"]))
         self.card_teams.set_value(f"{stats['musait_arac']}/{stats['arac_sayisi']}")
