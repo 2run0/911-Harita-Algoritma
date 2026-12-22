@@ -5,3 +5,11 @@ data/.tile_cache/
 c_core/*.dll
 c_core/*.o
 __pycache__/
+*.dll
+*.so
+*.dylib
+*.o
+__pycache__/
+benchmarks/out/
+.idea/
+.kilo/
